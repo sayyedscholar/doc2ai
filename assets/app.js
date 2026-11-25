@@ -79,12 +79,36 @@
     return md.slice(end + 5).replace(/^\n+/, '');
   }
 
+  function sourceLabel(entry) {
+    return U.baseName(entry.source) || entry.title || 'document';
+  }
+
+  /* Same-named files from different folders need distinct labels. Add the
+     folder and, when even that is identical, a stable position number. */
+  function tabLabel(entry) {
+    var base = sourceLabel(entry);
+    var same = state.results.filter(function (other) { return sourceLabel(other) === base; });
+    if (same.length <= 1) return base;
+    var n = same.indexOf(entry) + 1;
+    var dir = U.dirName(entry.source);
+    var suffix = n > 1 ? ' (' + n + ')' : '';
+    return dir ? dir + '/' + base + suffix : base + suffix;
+  }
+
+  function downloadName(entry) {
+    var reserved = [];
+    if (state.results.length > 1 && els.optBundle.checked) reserved.push('bundle.ai.md');
+    if (els.optManifest.checked) reserved.push('manifest.ai.json');
+    return U.uniqueFileNames(state.results, reserved)[entry.id] || U.safeFileName(U.baseName(entry.output || entry.source));
+  }
+
   function download(filename, data, mime) {
     var blob = data instanceof Uint8Array ? new Blob([data], { type: mime || 'application/octet-stream' }) : new Blob([data], { type: mime || 'text/plain;charset=utf-8' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = filename;
+    a.download = U.safeFileName(filename);
+    a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -133,6 +157,12 @@
       if (!item || !item.name) return;
       if (!D2A.convert.isSupported(item.name)) { skipped++; return; }
       var exists = state.queue.some(function (q) {
+        if (q.raw && item.raw) {
+          if (q.raw === item.raw) return true;
+          // Same file added again: same name, size and modification time.
+          return q.path === item.path && q.size === item.size &&
+            q.raw.lastModified === item.raw.lastModified;
+        }
         return q.path === item.path && q.size === item.size;
       });
       if (exists) { dupes++; return; }
@@ -231,13 +261,25 @@
       remove.setAttribute('aria-label', 'Remove ' + item.name);
       remove.textContent = '×';
       remove.disabled = state.converting;
-      remove.addEventListener('click', function () {
+      remove.addEventListener('click', function (e) {
+        e.stopPropagation();
         state.queue = state.queue.filter(function (q) { return q.id !== item.id; });
         state.results = state.results.filter(function (r) { return r.queueId !== item.id; });
+        state.failures = state.failures.filter(function (f) { return f.path !== item.path; });
         renderQueue();
         renderResults();
       });
       li.appendChild(remove);
+
+      if (item.status === 'done' && item.entry) {
+        li.classList.add('clickable');
+        li.title = 'Show ' + item.name + ' in the preview';
+        li.addEventListener('click', function () {
+          state.activeTab = 'doc:' + item.entry.id;
+          renderResults();
+          els.resultsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
 
       els.queueList.appendChild(li);
     });
@@ -333,7 +375,7 @@
   function availableTabs() {
     var tabs = [];
     state.results.forEach(function (entry) {
-      tabs.push({ id: 'doc:' + entry.id, label: entry.title || U.baseName(entry.source), kind: 'doc', entry: entry });
+      tabs.push({ id: 'doc:' + entry.id, label: tabLabel(entry), kind: 'doc', entry: entry });
     });
     if (state.results.length > 1 && els.optBundle.checked) {
       tabs.push({ id: 'bundle', label: 'Bundle', kind: 'bundle' });
@@ -387,6 +429,11 @@
       var btn = document.createElement('button');
       btn.className = 'tab' + (tab.id === state.activeTab ? ' active' : '');
       btn.type = 'button';
+      var tabTitle = tab.kind === 'doc'
+        ? tab.entry.source + ' → ' + tab.entry.output
+        : tab.label;
+      btn.title = tabTitle;
+      btn.setAttribute('aria-label', 'Show ' + tabTitle);
       var dot = document.createElement('span');
       dot.className = 'tab-dot';
       btn.appendChild(dot);
@@ -419,7 +466,7 @@
 
     if (tab.kind === 'doc') {
       text = tab.entry.aiMarkdown;
-      label = tab.entry.output;
+      label = tab.entry.source + ' → ' + tab.entry.output;
       warnings = tab.entry.notes || [];
     } else if (tab.kind === 'bundle') {
       text = currentBundle();
@@ -459,15 +506,21 @@
 
   function downloadActive() {
     var tab = activeTabObject();
-    if (!tab) return;
+    if (!tab) {
+      toast('Select a file tab first.');
+      return;
+    }
     if (tab.kind === 'doc') {
-      download(U.baseName(tab.entry.output), tab.entry.aiMarkdown, 'text/markdown;charset=utf-8');
+      var name = downloadName(tab.entry);
+      download(name, tab.entry.aiMarkdown, 'text/markdown;charset=utf-8');
+      toast('Downloading ' + name + ' — check your Downloads folder', 3400);
     } else if (tab.kind === 'bundle') {
       download('bundle.ai.md', currentBundle(), 'text/markdown;charset=utf-8');
+      toast('Downloading bundle.ai.md — check your Downloads folder', 3400);
     } else {
       download('manifest.ai.json', currentManifest(), 'application/json;charset=utf-8');
+      toast('Downloading manifest.ai.json — check your Downloads folder', 3400);
     }
-    toast('Download started');
   }
 
   function downloadAll() {
@@ -478,15 +531,19 @@
       includeManifest: els.optManifest.checked
     });
     download('doc2ai-output.zip', bytes, 'application/zip');
-    toast('ZIP with ' + state.results.length + ' AI-ready file' + (state.results.length === 1 ? '' : 's') + ' started');
+    toast('Downloading doc2ai-output.zip (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ') — check your Downloads folder', 4200);
   }
 
   async function copyActive() {
     var tab = activeTabObject();
-    if (!tab) return;
+    if (!tab) {
+      toast('Select a file tab first.');
+      return;
+    }
     var text = tab.kind === 'doc' ? tab.entry.aiMarkdown : tab.kind === 'bundle' ? currentBundle() : currentManifest();
+    var label = tab.kind === 'doc' ? sourceLabel(tab.entry) : tab.label;
     var ok = await copyText(text);
-    toast(ok ? 'Copied to clipboard' : 'Copy failed — use Download instead');
+    toast(ok ? 'Copied ' + label : 'Copy failed — use Download instead', 3400);
   }
 
   /* ---------------- drag & drop ---------------- */

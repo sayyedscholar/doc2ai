@@ -105,8 +105,9 @@ The **bundle** (`bundle.ai.md`) is every converted document in one file, with a 
 - **Nothing leaves the machine** — all parsing happens in the tab. Works offline after the page loads.
 - **No dependencies** — no CDN, no npm packages, no build step, no server-side code. ~4,000 lines of vanilla JS.
 - **Real parsers, not text scraping** — ZIP/OOXML/ODF container reading, PDF object and object-stream parsing with `ToUnicode` CMaps, XML tree parsing.
+- **Spreadsheet fidelity** — merged cells are expanded, stacked header rows are folded into readable column names, and percent/currency/thousands/zero-padded number formats are kept. Floating-point noise is rounded, and cells whose formulas were never calculated are flagged instead of silently looking empty.
 - **Honest output** — every document carries warnings when something was approximated (scanned PDF, embedded images, legacy formats, truncated sheets).
-- **Download options** — single file, bundle, manifest, or everything as one ZIP.
+- **Download options** — single file, bundle, manifest, or everything as one ZIP. Downloads go to your browser's normal Downloads folder, and same-named source files get distinct output names so one never overwrites another.
 
 ## Project layout
 
@@ -121,7 +122,7 @@ doc2ai/
 │       ├── zip.js          # ZIP reader (inflate) + writer (store)
 │       ├── xml.js          # small namespace-aware XML parser
 │       ├── docx.js         # WordprocessingML → Markdown
-│       ├── xlsx.js         # SpreadsheetML → Markdown tables (incl. dates, formulas)
+│       ├── xlsx.js         # SpreadsheetML → Markdown tables (merges, formats, dates, formulas)
 │       ├── pptx.js         # PresentationML → Markdown (incl. notes)
 │       ├── odf.js          # ODT / ODS / ODP
 │       ├── pdf.js          # PDF text extraction (objects, ObjStm, CMaps, content streams)

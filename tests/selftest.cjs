@@ -117,6 +117,90 @@ function makeXlsx() {
   ]);
 }
 
+/* ------------------------------------------- xlsx with real-world formatting */
+
+function makeFormattedXlsx() {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const wb = `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${R}"><sheets>
+    <sheet name="Report" sheetId="1" r:id="rId1"/><sheet name="Trips" sheetId="2" r:id="rId2"/><sheet name="Banner" sheetId="3" r:id="rId3"/><sheet name="Formulas" sheetId="4" r:id="rId4"/><sheet name="Stacked" sheetId="5" r:id="rId5"/>
+  </sheets></workbook>`;
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Id="rId1" Type="${R}/worksheet" Target="worksheets/sheet1.xml"/>
+    <Relationship Id="rId2" Type="${R}/worksheet" Target="worksheets/sheet2.xml"/>
+    <Relationship Id="rId3" Type="${R}/worksheet" Target="worksheets/sheet3.xml"/>
+    <Relationship Id="rId4" Type="${R}/worksheet" Target="worksheets/sheet4.xml"/>
+    <Relationship Id="rId5" Type="${R}/worksheet" Target="worksheets/sheet5.xml"/>
+  </Relationships>`;
+  const styles = `<?xml version="1.0"?><styleSheet xmlns="${NS}">
+    <numFmts count="1"><numFmt numFmtId="164" formatCode="0000000"/></numFmts>
+    <cellXfs count="5">
+      <xf numFmtId="0"/><xf numFmtId="4" applyNumberFormat="1"/><xf numFmtId="10" applyNumberFormat="1"/>
+      <xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="2" applyNumberFormat="1"/>
+    </cellXfs>
+  </styleSheet>`;
+  const str = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`;
+
+  /* A merged title above a normal header, plus percentage, thousands and
+     zero-padded number formats. */
+  const sheet1 = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>
+    <row r="1">${str('A1', 'Quarterly Results')}</row>
+    <row r="2">${str('A2', 'Region')}${str('B2', 'Revenue')}${str('C2', 'Share')}${str('D2', 'Code')}</row>
+    <row r="3">${str('A3', 'North')}<c r="B3" s="1"><v>1234.5</v></c><c r="C3" s="2"><v>0.25</v></c><c r="D3" s="3"><v>76</v></c></row>
+    <row r="4">${str('A4', 'South')}<c r="B4" s="1"><v>987.65</v></c><c r="C4" s="2"><v>0.18</v></c><c r="D4" s="3"><v>77</v></c></row>
+    <row r="5">${str('A5', 'East')}<c r="B5" s="4"><v>32.619999999999997</v></c><c r="C5" s="2"><v>0.05</v></c><c r="D5" s="3"><v>78</v></c></row>
+  </sheetData><mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells></worksheet>`;
+
+  /* Group header ("Cost") over two sub-columns, plus a vertically merged ID. */
+  const sheet2 = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>
+    <row r="1">${str('A1', 'ID')}${str('B1', 'Cost')}</row>
+    <row r="2">${str('B2', 'Fuel')}${str('C2', 'Toll')}${str('D2', 'Notes')}</row>
+    <row r="3"><c r="A3"><v>1</v></c><c r="B3" s="1"><v>120.5</v></c><c r="C3" s="1"><v>30</v></c>${str('D3', 'ok')}</row>
+  </sheetData><mergeCells count="2"><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/></mergeCells></worksheet>`;
+
+  /* A sparse banner row above the real header (common in exported reports). */
+  const sheet3 = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>
+    <row r="1">${str('A1', 'TRUCKS')}${str('D1', 'TOTAL')}</row>
+    <row r="2">${str('A2', 'S/NO')}${str('B2', 'DRIVER')}${str('C2', 'VEHICLE')}${str('D2', 'TOTAL')}${str('E2', 'REMARK')}</row>
+    <row r="3"><c r="A3"><v>1</v></c>${str('B3', 'Sam')}${str('C3', 'CAF 1175')}<c r="D3"><v>100</v></c>${str('E3', 'ok')}</row>
+  </sheetData></worksheet>`;
+
+  /* A merged header (GLASS spans two columns) over a data row that contains
+     uncached formulas. The formula row must stay data, not become a second
+     header line. */
+  const sheet4 = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>
+    <row r="1">${str('A1', 'Group')}${str('C1', 'Notes')}${str('D1', 'More')}</row>
+    <row r="2"><c r="A2"><v>1</v></c><c r="B2"><f>SUM(A1:A2)</f></c>${str('C2', 'x')}${str('D2', 'y')}</row>
+    <row r="3"><c r="A3"><v>2</v></c><c r="B3"><v>3</v></c>${str('C3', 'z')}${str('D3', 'w')}</row>
+  </sheetData><mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells></worksheet>`;
+
+  /* Three stacked header lines (a pivot-style sheet). Every header line has a
+     merge in A:B, so all three should be folded into one readable header. */
+  const sheet5 = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>
+    <row r="1">${str('A1', 'Capacity')}${str('C1', 'Q1')}${str('D1', 'Q2')}</row>
+    <row r="2">${str('A2', 'Owned')}${str('C2', 'Company')}${str('D2', 'Hired')}</row>
+    <row r="3">${str('A3', 'Model')}${str('C3', 'Canter')}${str('D3', 'Benz')}</row>
+    <row r="4"><c r="C4"><v>100</v></c><c r="D4"><v>200</v></c></row>
+  </sheetData><mergeCells count="3"><mergeCell ref="A1:B1"/><mergeCell ref="A2:B2"/><mergeCell ref="A3:B3"/></mergeCells></worksheet>`;
+
+  const ct = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+    <Default Extension="xml" ContentType="application/xml"/>
+    <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  </Types>`;
+
+  return zip.writeZip([
+    { name: '[Content_Types].xml', data: ct },
+    { name: 'xl/workbook.xml', data: wb },
+    { name: 'xl/_rels/workbook.xml.rels', data: rels },
+    { name: 'xl/styles.xml', data: styles },
+    { name: 'xl/worksheets/sheet1.xml', data: sheet1 },
+    { name: 'xl/worksheets/sheet2.xml', data: sheet2 },
+    { name: 'xl/worksheets/sheet3.xml', data: sheet3 },
+    { name: 'xl/worksheets/sheet4.xml', data: sheet4 },
+    { name: 'xl/worksheets/sheet5.xml', data: sheet5 }
+  ]);
+}
+
 /* ------------------------------------------------------------------ pptx */
 
 function makePptx() {
@@ -193,6 +277,51 @@ BT /F1 11 Tf 72 540 Td (1.1. Scope ................................ 3) Tj ET`;
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
 4 0 obj ${dict}
+stream
+`, 'latin1');
+  const tail = Buffer.from(`
+endstream
+endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF
+`, 'latin1');
+  return new Uint8Array(Buffer.concat([head, streamBytes, tail]));
+}
+
+/* ------------------------------------------------------------------ ruled-table pdf */
+
+function makeTablePdf() {
+  /* A table drawn the way Word does it: thin filled rectangles for every
+     border, and one text run per cell. Columns are 72/220/360/500 and rows
+     are 699.5/679.5/659.5/639.5. */
+  const lines = [
+    '0 g',
+    '72 699.5 428 0.48 re f',
+    '72 679.5 428 0.48 re f',
+    '72 659.5 428 0.48 re f',
+    '72 639.5 428 0.48 re f',
+    '72 639.5 0.48 60.48 re f',
+    '219.5 639.5 0.48 60.48 re f',
+    '359.5 639.5 0.48 60.48 re f',
+    '499.5 639.5 0.48 60.48 re f'
+  ];
+  const cells = [
+    [78, 686, 'Service'], [226, 686, 'Change'], [366, 686, 'Endpoint'],
+    [78, 666, 'Device Setup'], [226, 666, 'No changes'], [366, 666, '/init/device'],
+    [78, 646, 'Sales'], [226, 646, 'Reward management added'], [366, 646, '/sales/save']
+  ];
+  cells.forEach(function (c) {
+    lines.push('BT /F1 10 Tf 1 0 0 1 ' + c[0] + ' ' + c[1] + ' Tm (' + c[2] + ') Tj ET');
+  });
+
+  const content = lines.join('\n');
+  const streamBytes = Buffer.from(content, 'latin1');
+  const head = Buffer.from(`%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length ${streamBytes.length} >>
 stream
 `, 'latin1');
   const tail = Buffer.from(`
@@ -301,10 +430,30 @@ function makeZipOfDocs() {
 const CASES = [
   ['report.docx', makeDocx(), ['# Quarterly Operations Report', '# Overview', '**18%**', '1. Opened 4 regional hubs', '| Region | Revenue | Growth |', 'North']],
   ['book.xlsx', makeXlsx(), ['## Sheet: Sales', '| Product | Units | Revenue |', '2025-01-01', 'Widget', '## Sheet: Notes', 'Ship by Friday.']],
+  ['formatted.xlsx', makeFormattedXlsx(), [
+    '## Sheet: Report',
+    '| Region | Revenue | Share | Code |',
+    '| North | 1,234.50 | 25.00% | 0000076 |',
+    '| South | 987.65 | 18.00% | 0000077 |',
+    '| East | 32.62 | 5.00% | 0000078 |',
+    '## Sheet: Trips',
+    '| ID | Cost / Fuel | Cost / Toll | Notes |',
+    '| 1 | 120.50 | 30.00 | ok |',
+    '## Sheet: Banner',
+    '| S/NO | DRIVER | VEHICLE | TOTAL | REMARK |',
+    '| 1 | Sam | CAF 1175 | 100 | ok |',
+    '## Sheet: Formulas',
+    '| Group | Group | Notes | More |',
+    '| 1 | =SUM(A1:A2) | x | y |',
+    '## Sheet: Stacked',
+    '| Capacity / Owned / Model | Capacity / Owned / Model | Q1 / Company / Canter | Q2 / Hired / Benz |',
+    '|  |  | 100 | 200 |'
+  ]],
   ['deck.pptx', makePptx(), ['## Slide 1 — Launch Plan', '- Ship the beta in March', '  - Invite 50 users', '| Metric | Value |', 'Speaker notes']],
   ['plain.pdf', makePdf(false), ['# Annual Summary', 'eighteen percent', 'Bullet one with a gap', '## Table of Contents', '- 1. Overview ... 2', '  - 1.1. Scope ... 3']],
   ['zipped.pdf', makePdf(true), ['# Annual Summary', 'eighteen percent', '## Table of Contents', '- 1. Overview ... 2']],
   ['modern.pdf', makeModernPdf(), ['ABCD', 'fi']],
+  ['table.pdf', makeTablePdf(), ['| Service | Change | Endpoint |', '| Device Setup | No changes | /init/device |', '| Sales | Reward management added | /sales/save |']],
   ['bundle.zip', makeZipOfDocs(), ['inner/one.csv', '| a | b |', '# Inner Doc']],
   ['charter.odt', makeOdt(), ['# Project Charter', '- Goal one', '| Owner | Role |']],
   ['table.csv', enc.encode('Name,Role,Score\nAna,"Eng, Sr",9\nBo,Ops,7\n'), ['| Name | Role | Score |', 'Eng, Sr']],
@@ -353,6 +502,7 @@ const CASES = [
     const bundleEntry = reread.entries.find((e) => e.name === 'bundle.ai.md');
     const bundleBack = await bundleEntry.text();
     if (names.indexOf('manifest.ai.json') < 0 || names.indexOf('bundle.ai.md') < 0) throw new Error('zip members missing: ' + names.join(','));
+    if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) throw new Error('duplicate zip members: ' + names.join(','));
     if (bundleBack !== bundle) {
       const strip = (s) => s.replace(/on \d{4}-\d{2}-\d{2}T[\d:+\-]+\./, 'on <time>.');
       if (strip(bundleBack) !== strip(bundle)) {
@@ -367,6 +517,42 @@ const CASES = [
   } catch (err) {
     fail++;
     console.log('ERROR manifest/bundle/zip: ' + err.message);
+  }
+
+  /* download naming: same basenames must not overwrite each other */
+  try {
+    const U = D2A.util;
+    const names = U.uniqueFileNames([
+      { id: 'a', source: 'invoices/report.xlsx', output: 'invoices/report.ai.md' },
+      { id: 'b', source: 'archive/report.xlsx', output: 'archive/report.ai.md' },
+      { id: 'c', source: 'report.xlsx', output: 'report.ai.md' },
+      { id: 'd', source: 'report.xlsx', output: 'report.ai.md' }
+    ]);
+    const want = {
+      a: 'invoices-report.ai.md',
+      b: 'archive-report.ai.md',
+      c: 'report.ai.md',
+      d: 'report (2).ai.md'
+    };
+    for (const id of Object.keys(want)) {
+      if (names[id] !== want[id]) throw new Error('name for ' + id + ' was ' + names[id] + ', expected ' + want[id]);
+    }
+    if (U.safeFileName('a/b\\c:d*e?.ai.md') !== 'a-b-c-d-e-.ai.md') throw new Error('safeFileName did not sanitise separators');
+    if (U.safeFileName('   ') !== 'document.ai.md') throw new Error('safeFileName fallback failed');
+    const reserved = U.uniqueFileNames([{ id: 'x', source: 'bundle.xlsx', output: 'bundle.ai.md' }], ['bundle.ai.md']);
+    if (reserved.x !== 'bundle (2).ai.md') throw new Error('reserved name was reused: ' + reserved.x);
+    const zipped = U.uniqueFileNames([
+      { id: 'p', source: 'folder/report.xlsx', output: 'folder/report.ai.md' },
+      { id: 'q', source: 'folder/report.xlsx', output: 'folder/report.ai.md' }
+    ], [], true);
+    if (zipped.p !== 'folder/report.ai.md' || zipped.q !== 'folder/report (2).ai.md') {
+      throw new Error('zip paths were not preserved: ' + JSON.stringify(zipped));
+    }
+    console.log('ok   download names (' + Object.keys(names).map((id) => names[id]).join(', ') + ')');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR download names: ' + err.message);
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

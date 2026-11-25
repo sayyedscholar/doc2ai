@@ -81,17 +81,17 @@
     <div class="panel-head">
       <h2>Results <span class="count" id="resultCount">0</span></h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn tiny" id="copyBtn" type="button">
+        <button class="btn tiny" id="copyBtn" type="button" title="Copy the selected file's Markdown">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
-          Copy
+          Copy active
         </button>
-        <button class="btn tiny" id="downloadBtn" type="button">
+        <button class="btn tiny" id="downloadBtn" type="button" title="Download the selected file">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
-          Download
+          Download active
         </button>
-        <button class="btn tiny primary" id="downloadAllBtn" type="button">
+        <button class="btn tiny primary" id="downloadAllBtn" type="button" title="Download every converted file as one ZIP in your Downloads folder">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
-          Download all
+          Download ZIP
         </button>
       </div>
     </div>
@@ -99,8 +99,8 @@
     <div class="tabs" id="tabs"></div>
     <div class="result-bar">
       <span class="path" id="resultPath">—</span>
-      <button class="btn tiny ghost" id="copyOneBtn" type="button">Copy this</button>
-      <button class="btn tiny ghost" id="downloadOneBtn" type="button">Download this</button>
+      <button class="btn tiny ghost" id="copyOneBtn" type="button" title="Copy the selected file's Markdown">Copy selected</button>
+      <button class="btn tiny ghost" id="downloadOneBtn" type="button" title="Download the selected file">Download selected</button>
     </div>
     <pre class="preview" id="preview">—</pre>
     <div class="preview-note" id="previewNote" hidden></div>

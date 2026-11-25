@@ -299,6 +299,8 @@ body {
 
 .queue-item + .queue-item { border-top: 1px solid var(--border); }
 .queue-item:hover { background: rgba(255, 255, 255, 0.03); }
+.queue-item.clickable { cursor: pointer; }
+.queue-item.clickable:hover { background: rgba(124, 156, 255, 0.08); }
 
 .file-badge {
   width: 38px;

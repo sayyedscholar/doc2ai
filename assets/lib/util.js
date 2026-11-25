@@ -206,7 +206,7 @@
     // A header row of all-empty cells is not useful; synthesise one.
     if (!head.join('').trim()) {
       head = head.map(function (_, i) { return 'Column ' + (i + 1); });
-      clean.unshift(head);
+      clean[0] = head;
     }
     var out = ['| ' + head.join(' | ') + ' |'];
     out.push('| ' + head.map(function () { return '---'; }).join(' | ') + ' |');
@@ -292,6 +292,54 @@
     return Math.max(lo, Math.min(hi, n));
   }
 
+  /* Browser downloads ignore folders, so a path must become one safe file
+     name. Also keeps names valid on Windows, macOS and Linux. */
+  function safeFileName(name) {
+    var out = String(name == null ? '' : name)
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '-')
+      .replace(/\s+/g, ' ')
+      .replace(/^[.\s-]+|[.\s-]+$/g, '');
+    return out || 'document.ai.md';
+  }
+
+  /* Give every converted document a distinct download name. Same-named files
+     from different folders get their folder as a prefix; files that are still
+     identical (e.g. picked from the same folder) get a numeric suffix. */
+  function uniqueFileNames(entries, reserved, keepDirs) {
+    var used = {};
+    (reserved || []).forEach(function (name) { used[String(name).toLowerCase()] = 1; });
+    var counts = {};
+    if (!keepDirs) {
+      (entries || []).forEach(function (entry) {
+        var b = safeFileName(baseName(entry.output || entry.source || 'document.ai.md')).toLowerCase();
+        counts[b] = (counts[b] || 0) + 1;
+      });
+    }
+    var out = {};
+    (entries || []).forEach(function (entry) {
+      var raw = String(entry.output || entry.source || 'document.ai.md');
+      var base = keepDirs
+        ? raw.replace(/\\/g, '/').replace(/^\/+/, '')
+        : safeFileName(baseName(raw));
+      var name = base;
+      if (!keepDirs && counts[base.toLowerCase()] > 1) {
+        var dir = dirName(entry.source || '').replace(/[\\/]+/g, '-');
+        if (dir) name = safeFileName(dir + '-' + base);
+      }
+      var candidate = name;
+      var n = 2;
+      while (used[candidate.toLowerCase()]) {
+        var dot = /\.ai\.md$/i.test(name) ? name.length - 6 : name.lastIndexOf('.');
+        var stem = dot > 0 ? name.slice(0, dot) : name;
+        var ext = dot > 0 ? name.slice(dot) : '';
+        candidate = stem + ' (' + n++ + ')' + ext;
+      }
+      used[candidate.toLowerCase()] = 1;
+      out[entry.id] = candidate;
+    });
+    return out;
+  }
+
   D2A.util = {
     latin1: latin1,
     decodeText: decodeText,
@@ -321,6 +369,8 @@
     bytesToBase64: bytesToBase64,
     sleep: sleep,
     clamp: clamp,
+    safeFileName: safeFileName,
+    uniqueFileNames: uniqueFileNames,
     hasBom: hasBom
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

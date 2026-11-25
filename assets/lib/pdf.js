@@ -692,15 +692,20 @@
         differences: f.differences,
         baseEncoding: f.baseEncoding,
         widths: f.widths || null,
-        defaultWidth: f.defaultWidth || 500
+        defaultWidth: f.defaultWidth || 450
       };
     }
 
     var lines = [];
+    var rules = [];
+    var pendingRect = null;
     var buf = '';
     var bufSize = 0;
     var curY = 0;
     var curX = 0;
+    var lineX = 0;
+    var cells = [];
+    var cell = null;
     var leading = 0;
     var fontSize = 12;
     var font = null;
@@ -713,26 +718,45 @@
     }
 
     function flush() {
-      if (buf.trim()) lines.push({ text: buf.replace(/\s+$/, ''), size: bufSize || effectiveSize(), y: curY });
+      if (buf.trim()) {
+        lines.push({
+          text: buf.replace(/\s+$/, ''),
+          size: bufSize || effectiveSize(),
+          y: curY,
+          x: cells.length ? cells[0].x : lineX,
+          cells: cells.map(function (c) { return { x: c.x, end: c.end, text: c.text }; })
+        });
+      }
       buf = '';
+      cells = [];
+      cell = null;
     }
 
     function show(str) {
       var txt = decodeStringWithFont(str, font);
       if (!txt) return;
-      if (buf && Math.abs(curY - (lines.length ? lines[lines.length - 1].y : curY)) > fontSize * 40) {
-        // far jump: nothing to do, keep simple
-      }
-      if (!buf) bufSize = effectiveSize();
-      buf += txt;
       var eff = effectiveSize();
+      if (!buf) {
+        bufSize = eff;
+        lineX = curX;
+      }
+      /* A wide horizontal gap starts a new cell: this is how tables, aligned
+         columns and TOC page numbers are recovered from the text stream. A
+         large jump backwards means a new independently positioned chunk. */
+      if (!cell || curX - cell.end > eff * 1.05 || curX < cell.x - eff * 0.5) {
+        cell = { x: curX, end: curX, text: '' };
+        cells.push(cell);
+      }
+      cell.text += txt;
+      buf += txt;
       var w = 0;
       for (var ci = 0; ci < txt.length; ci++) {
         var code = txt.charCodeAt(ci);
-        var gw = font && font.widths && font.widths[code] !== undefined ? font.widths[code] : (font && font.defaultWidth ? font.defaultWidth : 500);
+        var gw = font && font.widths && font.widths[code] !== undefined ? font.widths[code] : (font && font.defaultWidth ? font.defaultWidth : 450);
         w += (gw / 1000) * eff;
       }
       curX += w;
+      cell.end = curX;
     }
 
     var i2 = 0;
@@ -779,6 +803,32 @@
       }
 
       switch (op) {
+        case 're': {
+          if (pending.length >= 4) {
+            var rr = pending.slice(pending.length - 4);
+            if (rr.every(function (v) { return v && v.t === 'num'; })) {
+              pendingRect = { x: rr[0].v, y: rr[1].v, w: rr[2].v, h: rr[3].v };
+            }
+          }
+          break;
+        }
+        case 'f': case 'F': case 'f*':
+        case 'S': case 's':
+        case 'B': case 'B*': case 'b': case 'b*': {
+          /* Thin filled/stroked rectangles are the table grid: Word and most
+             report generators draw every border as its own little rect. */
+          if (pendingRect && !pendingRect.clip) {
+            var pr = pendingRect;
+            var thin = pr.w <= 3 || pr.h <= 3;
+            var visible = pr.w >= 3 || pr.h >= 3;
+            if (thin && visible && pr.w > 0 && pr.h > 0) rules.push(pr);
+          }
+          pendingRect = null;
+          break;
+        }
+        case 'n': case 'W': case 'W*':
+          pendingRect = null;
+          break;
         case 'BT':
           tm = [1, 0, 0, 1, 0, 0];
           tmScale = 1;
@@ -897,10 +947,364 @@
       pending = [];
     }
     flush();
+    lines.rules = rules;
     return lines;
   }
 
   /* ---------------- post-processing ---------------- */
+
+  /* Group lines that share a baseline into rows and keep each line's
+     horizontally separated chunks. This is the geometry that makes table
+     reconstruction possible. */
+  function buildRows(lines, leading) {
+    var tol = Math.max(1.5, leading * 0.45);
+    var sorted = lines.slice().sort(function (a, b) {
+      if (Math.abs(a.y - b.y) > 0.6) return b.y - a.y;
+      return (a.x || 0) - (b.x || 0);
+    });
+    var rows = [];
+    sorted.forEach(function (line) {
+      var last = rows[rows.length - 1];
+      if (last && Math.abs(last.y - line.y) <= tol) last.lines.push(line);
+      else rows.push({ y: line.y, lines: [line] });
+    });
+    rows.forEach(function (row) {
+      row.lines.sort(function (a, b) { return (a.x || 0) - (b.x || 0); });
+      row.cells = [];
+      row.lines.forEach(function (l) {
+        var cs = l.cells && l.cells.length ? l.cells : [{ x: l.x || 0, text: l.text }];
+        cs.forEach(function (c) {
+          var raw = String(c.text || '');
+          var t = raw.replace(/\s+/g, ' ').trim();
+          if (!t) return;
+          row.cells.push({ x: c.x, end: c.end, text: t, lead: /^\s/.test(raw), trail: /\s$/.test(raw) });
+        });
+      });
+      row.cells.sort(function (a, b) { return a.x - b.x; });
+      row.toc = /(\.[\s.]*){3,}\s*(\d+|[ivxlcdm]+)\s*$/i.test(row.lines.map(function (l) { return l.text; }).join(' '));
+    });
+    return rows;
+  }
+
+  /* Glue the chunks of one table cell back together. PDF text normally has a
+     real space glyph between words, so a chunk boundary with no whitespace on
+     either side is a word split by justification or character tracking and
+     must not gain a space. */
+  function joinCell(parts) {
+    var s = '';
+    var prev = null;
+    parts.forEach(function (p) {
+      if (!s) {
+        s = p.text;
+      } else {
+        s += (prev && (prev.trail || p.lead) ? ' ' : '') + p.text;
+      }
+      prev = p;
+    });
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  /* Cluster near-identical coordinates into single averaged values. */
+  function clusterEdges(values, tol) {
+    var sorted = values.slice().sort(function (a, b) { return a - b; });
+    var groups = [];
+    sorted.forEach(function (v) {
+      var g = groups[groups.length - 1];
+      if (g && v - g.last <= tol) {
+        g.sum += v;
+        g.n++;
+        g.last = v;
+      } else {
+        groups.push({ sum: v, n: 1, last: v });
+      }
+    });
+    return groups.map(function (g) { return g.sum / g.n; });
+  }
+
+  function edgesMatch(a, b, tol) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (Math.abs(a[i] - b[i]) > tol) return false;
+    }
+    return true;
+  }
+
+  /* Many PDFs (anything printed from Word, ReportLab and friends) draw every
+     table cell border. When those borders exist they give exact columns and
+     rows, including wrapped and vertically merged cells, so use them before
+     falling back to guessing a grid from text alignment. */
+  function findRuledTables(rows, rules, leading) {
+    rules = rules || [];
+    var vs = [];
+    var hs = [];
+    rules.forEach(function (r) {
+      if (r.w <= 3 && r.h > 3) {
+        vs.push({ x: r.x + r.w / 2, top: r.y + r.h, bottom: r.y });
+      } else if (r.h <= 3 && r.w >= 8) {
+        hs.push({ y: r.y + r.h / 2, x1: r.x, x2: r.x + r.w });
+      }
+    });
+    if (vs.length < 4 || !hs.length) return {};
+
+    /* Vertical borders of one row overlap exactly; borders of neighbouring
+       rows touch but do not overlap. */
+    vs.sort(function (a, b) { return b.top - a.top; });
+    var bands = [];
+    vs.forEach(function (s) {
+      var b = bands[bands.length - 1];
+      var overlap = b ? Math.min(b.top, s.top) - Math.max(b.bottom, s.bottom) : -1;
+      if (b && overlap > 0.3) {
+        if (s.bottom < b.bottom) b.bottom = s.bottom;
+        b.segs.push(s);
+      } else {
+        bands.push({ top: s.top, bottom: s.bottom, segs: [s] });
+      }
+    });
+    bands = bands.filter(function (b) {
+      b.edges = clusterEdges(b.segs.map(function (s) { return s.x; }), 2.5);
+      return b.edges.length >= 2 && b.top - b.bottom >= 3;
+    });
+    if (!bands.length) return {};
+
+    /* Adjacent bands with identical column edges are rows of the same table. */
+    var regions = [];
+    var cur = null;
+    bands.forEach(function (b) {
+      var prev = cur ? cur.bands[cur.bands.length - 1] : null;
+      var same = prev && prev.bottom - b.top <= 4 && prev.bottom - b.top >= -2 &&
+                 edgesMatch(prev.edges, b.edges, 3.5);
+      if (same) {
+        cur.bands.push(b);
+        if (b.bottom < cur.bottom) cur.bottom = b.bottom;
+        if (b.top > cur.top) cur.top = b.top;
+      } else {
+        cur = { top: b.top, bottom: b.bottom, edges: b.edges, bands: [b] };
+        regions.push(cur);
+      }
+    });
+
+    var out = {};
+    regions.forEach(function (reg) {
+      var xs1 = reg.edges[0];
+      var xs2 = reg.edges[reg.edges.length - 1];
+      var ys = [];
+      hs.forEach(function (h) {
+        if (h.x2 < xs1 - 2 || h.x1 > xs2 + 2) return;
+        if (h.y > reg.top + 1.6 || h.y < reg.bottom - 1.6) return;
+        ys.push(h.y);
+      });
+      ys.sort(function (a, b) { return b - a; });
+      var bounds = [];
+      ys.forEach(function (y) {
+        if (!bounds.length || bounds[bounds.length - 1] - y > 1.2) bounds.push(y);
+      });
+
+      var rowBands;
+      if (bounds.length >= 2) {
+        if (Math.abs(bounds[0] - reg.top) > 1.6) bounds.unshift(reg.top);
+        if (Math.abs(bounds[bounds.length - 1] - reg.bottom) > 1.6) bounds.push(reg.bottom);
+        rowBands = [];
+        for (var i = 0; i + 1 < bounds.length; i++) {
+          rowBands.push({ top: bounds[i], bottom: bounds[i + 1] });
+        }
+      } else {
+        rowBands = reg.bands.slice();
+      }
+      if (rowBands.length < 2) return;
+
+      var ncols = reg.edges.length - 1;
+      var grid = rowBands.map(function () {
+        var r = new Array(ncols);
+        for (var c = 0; c < ncols; c++) r[c] = [];
+        return r;
+      });
+
+      /* A vertical border is only drawn for the rows it really separates.
+         Text that runs across a border that IS drawn means the "grid" is made
+         of decorative lines (a brochure, not a table), so reject it. Merged
+         cells have no border at that edge and are fine. */
+      var segs = [];
+      reg.bands.forEach(function (b) {
+        b.segs.forEach(function (s) { segs.push(s); });
+      });
+      function hasBorder(edgeX, band) {
+        for (var s = 0; s < segs.length; s++) {
+          if (Math.abs(segs[s].x - edgeX) > 2.5) continue;
+          if (Math.min(segs[s].top, band.top) - Math.max(segs[s].bottom, band.bottom) > 0.5) return true;
+        }
+        return false;
+      }
+
+      var chunkCount = 0;
+      var badChunks = 0;
+      var firstRow = -1;
+      var lastRow = -1;
+      rows.forEach(function (row, idx) {
+        if (row.y > reg.top + 1.6 || row.y < reg.bottom - 1.6) return;
+        if (firstRow < 0) firstRow = idx;
+        lastRow = idx;
+        var bi = -1;
+        for (var b = 0; b < rowBands.length; b++) {
+          if (row.y <= rowBands[b].top + 1.6 && row.y >= rowBands[b].bottom - 1.6) {
+            bi = b;
+            break;
+          }
+        }
+        if (bi < 0) return;
+        row.cells.forEach(function (c) {
+          var ci = 0;
+          for (var e = 0; e < ncols; e++) {
+            if (c.x >= reg.edges[e] - 2) ci = e;
+          }
+          chunkCount++;
+          if (typeof c.end === 'number' && c.end > c.x) {
+            var crossed = 0;
+            for (var e2 = 1; e2 < ncols; e2++) {
+              if (c.x < reg.edges[e2] - 1 && c.end > reg.edges[e2] + 1 &&
+                  hasBorder(reg.edges[e2], rowBands[bi])) {
+                crossed++;
+              }
+            }
+            /* Cell text may overflow its border by a few points, but text that
+               runs across two or more drawn borders is prose squeezed into
+               decorative lines, not a table cell. */
+            if (crossed >= 2) badChunks++;
+          }
+          grid[bi][ci].push({ x: c.x, y: row.y, text: c.text, lead: c.lead, trail: c.trail });
+        });
+      });
+
+      if (chunkCount >= 4 && badChunks / chunkCount > 0.2) return;
+
+      var outRows = grid.map(function (cellRow) {
+        return cellRow.map(function (parts) {
+          parts.sort(function (a, b) {
+            if (Math.abs(a.y - b.y) > 0.6) return b.y - a.y;
+            return a.x - b.x;
+          });
+          return joinCell(parts);
+        });
+      }).filter(function (r) {
+        return r.some(function (v) { return !!v; });
+      });
+
+      if (firstRow < 0 || outRows.length < 2) return;
+      out[firstRow] = { end: Math.max(firstRow, lastRow), rows: outRows };
+    });
+
+    return out;
+  }
+
+  /* Fallback for tables without drawn borders: turn a run of rows with
+     aligned, horizontally separated chunks into a markdown table. Returns
+     { end, rows } keyed by the first row index. */
+  function findTableRegions(rows, median, leading, consumed) {
+    var regions = {};
+    var runs = [];
+    var cur = null;
+
+    rows.forEach(function (row, idx) {
+      if (consumed && consumed[idx]) { cur = null; return; }
+      if (row.cells.length < 2 || row.toc) return;
+      if (cur) cur.y = rows[cur.last].y;
+      if (cur && idx - cur.last <= 8 && Math.abs(cur.y - row.y) <= leading * 4.5) {
+        cur.last = idx;
+        cur.count++;
+      } else {
+        cur = { first: idx, last: idx, count: 1, y: row.y };
+        runs.push(cur);
+      }
+    });
+
+    runs.forEach(function (run) {
+      if (run.count < 2) return;
+
+      var range = rows.slice(run.first, run.last + 1);
+      var endIdx = run.last;
+
+      var xs = [];
+      range.forEach(function (r) {
+        r.cells.forEach(function (c) { xs.push(c.x); });
+      });
+      xs.sort(function (a, b) { return a - b; });
+      var tol = 6;
+      var cols = [];
+      xs.forEach(function (x) {
+        var last = cols[cols.length - 1];
+        if (last && x - last.x <= tol) {
+          last.sum += x;
+          last.n++;
+          last.x = last.sum / last.n;
+        } else {
+          cols.push({ x: x, sum: x, n: 1 });
+        }
+      });
+      if (cols.length < 2) return;
+
+      var out = [];
+
+      range.forEach(function (row) {
+        var arr = new Array(cols.length);
+        for (var i = 0; i < cols.length; i++) arr[i] = [];
+        row.cells.forEach(function (c) {
+          var best = 0;
+          var bestD = Infinity;
+          for (var j = 0; j < cols.length; j++) {
+            var d = Math.abs(c.x - cols[j].x);
+            if (d < bestD) { bestD = d; best = j; }
+          }
+          if (bestD > tol * 2) return;
+          arr[best].push(c);
+        });
+        arr = arr.map(joinCell);
+
+        var filled = [];
+        for (var k = 0; k < arr.length; k++) if (arr[k]) filled.push(k);
+
+        /* A one-cell row is a wrapped cell, not a new row: glue it back to the
+           same column. Look a few rows up so vertically merged cells (where
+           another column's value sits between the wrapped lines) still join. */
+        if (filled.length === 1) {
+          var ci = filled[0];
+          for (var b = out.length - 1; b >= 0 && b >= out.length - 6; b--) {
+            if (Math.abs(out[b].y - row.y) > leading * 5) break;
+            if (out[b].cells[ci]) {
+              out[b].cells[ci] += ' ' + arr[ci];
+              return;
+            }
+          }
+        }
+        out.push({ y: row.y, cells: arr });
+      });
+
+      var used = 0;
+      var shared = 0;
+      for (var c = 0; c < cols.length; c++) {
+        var filledRows = 0;
+        for (var r = 0; r < out.length; r++) if (out[r].cells[c]) filledRows++;
+        if (filledRows) used++;
+        if (filledRows >= 2) shared++;
+      }
+      if (out.length < 2 || used < 2) return;
+
+      /* Real table columns are populated in most rows. Loose text that happens
+         to line up in two rows (a title followed by a pricing line) does not
+         share its columns, so require that. */
+      if (out.length === 2 && shared / used < 0.8) return;
+      if (out.length > 2 && shared / used < 0.4) return;
+
+      if (out.some(function (r) {
+        return r.cells.some(function (v) { return v.length > 800; });
+      })) return;
+
+      regions[run.first] = {
+        end: endIdx,
+        rows: out.map(function (r) { return r.cells; })
+      };
+    });
+
+    return regions;
+  }
 
   function linesToMarkdown(lines) {
     if (!lines.length) return '';
@@ -922,6 +1326,7 @@
     var blocks = [];
     var para = '';
     var prev = null;
+    var lastListIndex = -1;
 
     /* Learn the dominant line spacing of this page: body text uses it, paragraph
        gaps are larger. This keeps double-spaced PDFs from turning into one
@@ -943,9 +1348,21 @@
     function flushPara() {
       if (para.trim()) blocks.push(U.mdParagraph(para));
       para = '';
+      lastListIndex = -1;
     }
 
-    lines.forEach(function (line) {
+    var rows = buildRows(lines, leading);
+    var tableRegions = findRuledTables(rows, lines.rules, leading);
+
+    /* Rows consumed by a real ruled table must not be guessed at again. */
+    var consumed = new Array(rows.length);
+    Object.keys(tableRegions).forEach(function (k) {
+      for (var i = Number(k); i <= tableRegions[k].end; i++) consumed[i] = true;
+    });
+    var guessed = findTableRegions(rows, median, leading, consumed);
+    Object.keys(guessed).forEach(function (k) { tableRegions[k] = guessed[k]; });
+
+    function processLine(line) {
       var text = line.text.replace(/\s+/g, ' ').trim();
       if (!text) return;
       var size = Math.round(line.size * 2) / 2;
@@ -995,11 +1412,23 @@
       if (bullet) {
         flushPara();
         blocks.push(/^\d{1,3}[.)]/.test(text) ? text.replace(/^(\d{1,3})[.)]\s+/, '$1. ') : '- ' + text.replace(/^([\u2022\u25cf\u25aa\u25e6\u00b7\u2013\u2014\-*])\s+/, ''));
+        lastListIndex = blocks.length - 1;
         prev = line;
         return;
       }
 
-      if (!para) { para = text; prev = line; return; }
+      if (!para) {
+        /* A list item whose text wraps: glue the wrapped line back on. */
+        if (lastListIndex >= 0 && blocks[lastListIndex] &&
+            Math.abs((prev ? prev.y : line.y) - line.y) <= leading * 1.3) {
+          blocks[lastListIndex] += ' ' + text;
+          prev = line;
+          return;
+        }
+        para = text;
+        prev = line;
+        return;
+      }
 
       var gap = Math.abs((prev ? prev.y : line.y) - line.y);
       var endsSentence = /[.!?:;]$/.test(para);
@@ -1017,7 +1446,19 @@
       if (joinable) para += ' ' + text;
       else { flushPara(); para = text; }
       prev = line;
-    });
+    }
+
+    for (var ri = 0; ri < rows.length; ri++) {
+      var region = tableRegions[ri];
+      if (region) {
+        flushPara();
+        blocks.push(U.mdTable(region.rows));
+        prev = null;
+        ri = region.end;
+        continue;
+      }
+      for (var li = 0; li < rows[ri].lines.length; li++) processLine(rows[ri].lines[li]);
+    }
     flushPara();
 
     var md = '';
@@ -1098,5 +1539,13 @@
 
   D2A.converters = D2A.converters || {};
   D2A.converters.pdf = convert;
-  D2A.pdf = { PdfDoc: PdfDoc, parseCMap: parseCMap, extractPageText: extractPageText, linesToMarkdown: linesToMarkdown };
+  D2A.pdf = {
+    PdfDoc: PdfDoc,
+    parseCMap: parseCMap,
+    extractPageText: extractPageText,
+    linesToMarkdown: linesToMarkdown,
+    buildRows: buildRows,
+    findTableRegions: findTableRegions,
+    findRuledTables: findRuledTables
+  };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

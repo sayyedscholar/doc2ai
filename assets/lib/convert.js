@@ -443,24 +443,11 @@
   function buildOutputZip(entries, failures, opts) {
     opts = opts || {};
     var files = [];
-    var reserved = { 'manifest.ai.json': 1, 'bundle.ai.md': 1, 'readme.ai.md': 1 };
-    var used = Object.assign({}, reserved);
-    var finalNames = [];
+    var unique = U.uniqueFileNames(entries, ['manifest.ai.json', 'bundle.ai.md', 'readme.ai.md'], true);
+    var finalNames = entries.map(function (e) { return unique[e.id]; });
 
-    entries.forEach(function (e) {
-      var name = e.output || 'document.ai.md';
-      var lower = name.toLowerCase();
-      var n = 1;
-      while (used[lower]) {
-        var dot = name.lastIndexOf('.');
-        var base = dot > 0 ? name.slice(0, dot) : name;
-        var ext = dot > 0 ? name.slice(dot) : '';
-        name = base + '-' + n++ + ext;
-        lower = name.toLowerCase();
-      }
-      used[lower] = 1;
-      finalNames.push(name);
-      files.push({ name: name, data: e.aiMarkdown });
+    entries.forEach(function (e, i) {
+      files.push({ name: finalNames[i], data: e.aiMarkdown });
     });
 
     var manifest = null;
