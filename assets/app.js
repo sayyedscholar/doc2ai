@@ -232,7 +232,11 @@
       if (item.path !== item.name) metaParts.push(U.dirName(item.path));
       if (item.entry) {
         metaParts.push('~' + fmt(item.entry.tokens_est) + ' tokens');
-        if (item.entry.format === 'image') metaParts.push('no text layer');
+        if (item.entry.format === 'image') {
+          var structure = item.entry.structure || {};
+          if (structure.ocr) metaParts.push(structure.ocrConfidence ? 'OCR ' + structure.ocrConfidence + '%' : 'OCR');
+          else metaParts.push('no text layer');
+        }
       }
       if (item.error) metaParts.push(item.error);
       metaEl.textContent = metaParts.filter(Boolean).join(' · ');
@@ -248,7 +252,7 @@
         var sp = document.createElement('span');
         sp.className = 'spinner';
         status.appendChild(sp);
-        status.appendChild(document.createTextNode(' Converting'));
+        status.appendChild(document.createTextNode(' ' + (item.progressText || 'Converting')));
       } else {
         status.textContent = labels[item.status] || item.status;
       }
@@ -314,6 +318,7 @@
       renderQueue();
       await tick();
 
+      var lastPaint = 0;
       try {
         var entry = await D2A.convert.convertFile(
           {
@@ -324,15 +329,26 @@
               return raw.arrayBuffer();
             }.bind(null, item.raw)
           },
-          {}
+          {
+            onProgress: function (progress) {
+              item.progressText = progress.status + (progress.progress > 0 && progress.progress < 1 ? ' ' + Math.round(progress.progress * 100) + '%' : '');
+              var now = Date.now();
+              if (now - lastPaint > 150) {
+                lastPaint = now;
+                renderQueue();
+              }
+            }
+          }
         );
         entry.queueId = item.id;
         entry.sourcePath = item.path;
         if (!els.optFrontMatter.checked) entry.aiMarkdown = stripFrontMatter(entry.aiMarkdown);
         item.entry = entry;
+        item.progressText = '';
         item.status = 'done';
         state.results.push(entry);
       } catch (err) {
+        item.progressText = '';
         item.status = 'error';
         item.error = err && err.message ? err.message : String(err);
         state.failures.push({ path: item.path, error: item.error });

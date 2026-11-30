@@ -46,7 +46,8 @@ Then: drop files or folders → press **Convert** → copy or download the `.ai.
 | Code | 100+ extensions — `.js` `.ts` `.py` `.php` `.java` `.cs` `.go` `.rs` `.sql` `.sh` `.ps1` … |
 | Archives | `.zip` containing any of the above |
 | Legacy (best effort) | `.doc` `.xls` `.ppt` |
-| Images | `.png` `.jpg` `.svg` … — metadata only, no OCR |
+| Images | `.png` `.jpg` `.jpeg` `.gif` `.webp` `.bmp` `.tif` `.tiff` `.avif` `.heic` — OCR (English), with table reconstruction |
+| Vector images | `.svg` — markup and embedded text |
 
 `.docx`, `.xlsx` and `.pptx` are detected by content, not just by extension, so mislabelled files still convert.
 
@@ -103,9 +104,10 @@ The **bundle** (`bundle.ai.md`) is every converted document in one file, with a 
 
 - **Batch and folders** — drop a whole directory tree; the relative paths are kept in the output names.
 - **Nothing leaves the machine** — all parsing happens in the tab. Works offline after the page loads.
-- **No dependencies** — no CDN, no npm packages, no build step, no server-side code. ~4,000 lines of vanilla JS.
+- **No dependencies** — no npm packages, no build step, no server-side code. ~5,800 lines of vanilla JS. The optional image OCR engine is lazy-loaded from a pinned CDN build only when an image is converted.
 - **Real parsers, not text scraping** — ZIP/OOXML/ODF container reading, PDF object and object-stream parsing with `ToUnicode` CMaps, XML tree parsing.
 - **Spreadsheet fidelity** — merged cells are expanded, stacked header rows are folded into readable column names, and percent/currency/thousands/zero-padded number formats are kept. Floating-point noise is rounded, and cells whose formulas were never calculated are flagged instead of silently looking empty.
+- **Image OCR** — photos and screenshots are read with Tesseract.js and aligned text is rebuilt into Markdown tables. The engine is downloaded the first time you convert an image and then cached; recognition runs inside the tab, so the image never leaves the machine. English only.
 - **Honest output** — every document carries warnings when something was approximated (scanned PDF, embedded images, legacy formats, truncated sheets).
 - **Download options** — single file, bundle, manifest, or everything as one ZIP. Downloads go to your browser's normal Downloads folder, and same-named source files get distinct output names so one never overwrites another.
 
@@ -129,6 +131,7 @@ doc2ai/
 │       ├── html.js         # HTML → Markdown
 │       ├── text.js         # text, Markdown, CSV/TSV, JSON, code, notebooks, e-mail
 │       ├── rtf.js          # RTF
+│       ├── ocr.js          # image OCR (Tesseract.js) + table reconstruction
 │       └── convert.js      # dispatcher, front-matter, manifest, bundle, ZIP output
 ├── samples/                # sample documents to try
 └── tests/selftest.cjs      # builds documents in memory and converts them
@@ -137,7 +140,7 @@ doc2ai/
 ## Tests
 
 ```bash
-node tests/selftest.cjs                  # 17 checks across every supported format
+node tests/selftest.cjs                  # 21 checks across every supported format
 node tests/selftest.cjs --dump           # also print every converted document
 node tests/selftest.cjs --write-samples  # regenerate samples/
 ```
@@ -154,7 +157,7 @@ The suite builds real OOXML/ODF/PDF files in memory (including a deflate-compres
 
 ## Limitations
 
-- **No OCR.** Scanned PDFs and images have no text layer; doc2ai says so instead of inventing content.
+- **OCR is English-only.** Image OCR downloads the engine on first use and works best on sharp, high-contrast text; handwriting and non-Latin scripts are not supported. Scanned PDFs are not OCR'd — convert their page images instead.
 - **Images inside documents** are marked with `[image]` but not described.
 - **PDF layout** is reconstructed from text positions; complex multi-column or magazine layouts may read out of order.
 - **Legacy `.doc/.xls/.ppt`** use a best-effort text recovery — re-save as the modern format for a faithful conversion.
@@ -163,7 +166,7 @@ The suite builds real OOXML/ODF/PDF files in memory (including a deflate-compres
 
 ## Privacy
 
-Files are read with the browser's File API and parsed in memory. Nothing is sent anywhere; the page makes no network requests at all after loading.
+Files are read with the browser's File API and parsed in memory. Documents are never uploaded anywhere. Text-only conversions make no network requests after loading; the first image conversion downloads the OCR engine and English language data, then caches them for later use.
 
 ## License
 

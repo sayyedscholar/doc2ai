@@ -75,7 +75,7 @@
 
   function frontMatter(entry) {
     var fm = {
-      ai_ready: true,
+      ai_ready: entry.ai_ready !== false,
       generator: 'doc2ai',
       schema: 'doc2ai/document@1',
       source: entry.source,
@@ -223,7 +223,7 @@
         case 'eml': result = await D2A.converters.eml(bytes, name, opts); break;
         case 'svg': result = await D2A.converters.svg(bytes, name, opts); break;
         case 'code': result = await D2A.converters.code(bytes, name, opts); break;
-        case 'image': result = await convertImage(bytes, name); break;
+        case 'image': result = await convertImage(bytes, name, opts); break;
         case 'legacy': result = await convertLegacy(bytes, name); break;
         default:
           throw new Error('Unsupported file type. Supported formats include PDF, Word, Excel, PowerPoint, OpenDocument, RTF, HTML, EPUB, Markdown, CSV, JSON, code and plain text.');
@@ -248,6 +248,7 @@
       structure: result.meta || {},
       notes: warnings,
       markdown: body,
+      ai_ready: result.ai_ready !== false,
       ms: Date.now() - started
     };
     entry.aiMarkdown = frontMatter(entry) + '\n' + (bodyStartsWithTitle(body, title) ? '' : title ? '# ' + title + '\n\n' : '') + body + '\n';
@@ -280,17 +281,59 @@
     return suspicious / probe < 0.05;
   }
 
-  async function convertImage(bytes, name) {
+  async function convertImage(bytes, name, opts) {
     var ext = U.extOf(name);
-    var warnings = ['Images are not OCR-processed: no text was extracted. Provide a text-based source for machine-readable content.'];
-    var md = '_Image file — no text layer available for extraction._';
-    return {
-      kind: 'image',
-      title: '',
-      markdown: md,
-      meta: { imageFormat: ext.toUpperCase(), bytes: bytes.length },
-      warnings: warnings
-    };
+    var meta = { imageFormat: ext.toUpperCase(), bytes: bytes.length };
+    var ocr = D2A.ocr;
+
+    if (!ocr || typeof ocr.recognize !== 'function') {
+      return {
+        kind: 'image',
+        title: '',
+        markdown: '_Image file — OCR is not available, so no text was extracted._',
+        meta: meta,
+        warnings: ['OCR support is not loaded. Reload the page and try again.'],
+        ai_ready: false
+      };
+    }
+
+    try {
+      var result = await ocr.recognize(bytes, name, opts);
+      meta.ocr = true;
+      meta.ocrEngine = 'tesseract.js ' + (ocr.version || '');
+      meta.ocrLanguage = ocr.language || 'eng';
+      if (result.confidence) meta.ocrConfidence = Math.round(result.confidence);
+      if (result.table) meta.table = true;
+
+      if (result.text || result.table) {
+        return {
+          kind: 'image',
+          title: '',
+          markdown: result.markdown,
+          meta: meta,
+          warnings: result.warnings || []
+        };
+      }
+
+      return {
+        kind: 'image',
+        title: '',
+        markdown: '_(No text was recognized in this image.)_',
+        meta: meta,
+        warnings: result.warnings || [],
+        ai_ready: false
+      };
+    } catch (e) {
+      var reason = e && e.message ? e.message : String(e);
+      return {
+        kind: 'image',
+        title: '',
+        markdown: '_Image file — OCR could not run, so no text was extracted._',
+        meta: meta,
+        warnings: ['OCR could not run: ' + reason + '. The image has no extracted text.'],
+        ai_ready: false
+      };
+    }
   }
 
   async function convertLegacy(bytes, name) {

@@ -7,7 +7,7 @@
 const path = require('path');
 const zlib = require('zlib');
 
-const LIBS = ['util', 'zip', 'xml', 'docx', 'xlsx', 'pptx', 'odf', 'rtf', 'html', 'text', 'pdf', 'convert'];
+const LIBS = ['util', 'zip', 'xml', 'docx', 'xlsx', 'pptx', 'odf', 'rtf', 'html', 'text', 'pdf', 'ocr', 'convert'];
 for (const lib of LIBS) require(path.join(__dirname, '..', 'assets', 'lib', lib + '.js'));
 
 const D2A = globalThis.D2A;
@@ -553,6 +553,112 @@ const CASES = [
   } catch (err) {
     fail++;
     console.log('ERROR download names: ' + err.message);
+  }
+
+  /* image OCR layout: TSV word boxes become a Markdown table when they line up */
+  try {
+    const ocr = D2A.ocr;
+    const tsvOf = (words) => {
+      const lines = ['level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext'];
+      let n = 0;
+      for (const w of words) {
+        lines.push(['5', 1, w.block || 1, w.par || 1, w.line || 1, ++n, w.left, w.top, w.width, w.height, w.conf == null ? 95 : w.conf, w.text].join('\t'));
+      }
+      return lines.join('\n');
+    };
+
+    const tableWords = [
+      { line: 1, top: 10, left: 100, width: 45, text: 'Purchase' },
+      { line: 1, top: 10, left: 150, width: 30, text: 'Qty' },
+      { line: 1, top: 10, left: 300, width: 40, text: 'Sales' },
+      { line: 1, top: 10, left: 345, width: 30, text: 'Qty' },
+      { line: 2, top: 50, left: 110, width: 20, text: '12' },
+      { line: 2, top: 50, left: 310, width: 20, text: '34' },
+      { line: 3, top: 90, left: 110, width: 20, text: '56' },
+      { line: 3, top: 90, left: 310, width: 20, text: '78' }
+    ].map((w) => ({ ...w, height: 20 }));
+    const table = ocr.buildMarkdown(tsvOf(tableWords), 'Purchase Qty Sales Qty\n12 34\n56 78');
+    if (!table.table) throw new Error('aligned word boxes were not turned into a table');
+    const wantTable = [
+      '| Purchase Qty | Sales Qty |',
+      '| --- | --- |',
+      '| 12 | 34 |',
+      '| 56 | 78 |'
+    ].join('\n');
+    if (table.markdown !== wantTable) throw new Error('table markdown mismatch:\n' + table.markdown);
+
+    const proseWords = [
+      { line: 1, top: 10, left: 10, width: 30, text: 'This' },
+      { line: 1, top: 10, left: 45, width: 15, text: 'is' },
+      { line: 1, top: 10, left: 65, width: 10, text: 'a' },
+      { line: 1, top: 10, left: 80, width: 60, text: 'sentence' },
+      { line: 1, top: 10, left: 145, width: 35, text: 'with' },
+      { line: 1, top: 10, left: 185, width: 55, text: 'several' },
+      { line: 1, top: 10, left: 245, width: 45, text: 'words' },
+      { line: 2, top: 50, left: 10, width: 40, text: 'More' },
+      { line: 2, top: 50, left: 55, width: 35, text: 'text' },
+      { line: 2, top: 50, left: 95, width: 35, text: 'here' }
+    ].map((w) => ({ ...w, height: 20 }));
+    const prose = ocr.buildMarkdown(tsvOf(proseWords), 'This is a sentence with several words\nMore text here');
+    if (prose.table) throw new Error('ordinary prose was forced into a table');
+    if (prose.markdown !== 'This is a sentence with several words\nMore text here') throw new Error('prose text was altered: ' + prose.markdown);
+
+    /* Two columns of paragraphs also line up; they must stay prose. */
+    const columnWords = [
+      { line: 1, top: 10, left: 10, width: 25, height: 20, text: 'The' },
+      { line: 1, top: 10, left: 45, width: 40, height: 20, text: 'quick' },
+      { line: 1, top: 10, left: 95, width: 40, height: 20, text: 'brown' },
+      { line: 1, top: 10, left: 145, width: 25, height: 20, text: 'fox' },
+      { line: 1, top: 10, left: 300, width: 45, height: 20, text: 'jumps' },
+      { line: 1, top: 10, left: 360, width: 35, height: 20, text: 'over' },
+      { line: 1, top: 10, left: 400, width: 25, height: 20, text: 'the' },
+      { line: 1, top: 10, left: 430, width: 25, height: 20, text: 'dog' },
+      { line: 2, top: 50, left: 10, width: 40, height: 20, text: 'Then' },
+      { line: 2, top: 50, left: 55, width: 25, height: 20, text: 'the' },
+      { line: 2, top: 50, left: 85, width: 45, height: 20, text: 'story' },
+      { line: 2, top: 50, left: 135, width: 70, height: 20, text: 'continues' },
+      { line: 2, top: 50, left: 300, width: 35, height: 20, text: 'with' },
+      { line: 2, top: 50, left: 340, width: 40, height: 20, text: 'more' },
+      { line: 2, top: 50, left: 385, width: 40, height: 20, text: 'words' },
+      { line: 2, top: 50, left: 430, width: 35, height: 20, text: 'here' },
+      { line: 3, top: 90, left: 10, width: 25, height: 20, text: 'And' },
+      { line: 3, top: 90, left: 45, width: 55, height: 20, text: 'another' },
+      { line: 3, top: 90, left: 110, width: 25, height: 20, text: 'line' },
+      { line: 3, top: 90, left: 145, width: 45, height: 20, text: 'keeps' },
+      { line: 3, top: 90, left: 300, width: 40, height: 20, text: 'going' },
+      { line: 3, top: 90, left: 350, width: 55, height: 20, text: 'forward' }
+    ];
+    const columns = ocr.buildMarkdown(tsvOf(columnWords), 'The quick brown fox jumps over the dog\nThen the story continues with more words here\nAnd another line keeps going forward');
+    if (columns.table) throw new Error('two-column prose was forced into a table');
+
+    const sparseHeader = [
+      ['ID', 10], ['Name', 100], ['Q1', 200], ['Q2', 300],
+      ['Q3', 400], ['Q4', 500], ['Total', 600], ['Notes', 700]
+    ];
+    const sparseWords = sparseHeader.map(([text, left]) => ({ line: 1, top: 10, left, width: text.length * 8, height: 20, text }))
+      .concat([10, 20, 30].map((value, i) => ({ line: i + 2, top: 50 + i * 40, left: 610, width: 18, height: 20, text: String(value) })));
+    const sparse = ocr.buildMarkdown(tsvOf(sparseWords), 'ID Name Q1 Q2 Q3 Q4 Total Notes\n10\n20\n30');
+    if (!sparse.table) throw new Error('sparse spreadsheet rows were not turned into a table');
+    if (sparse.columns !== 8) throw new Error('sparse table lost columns: ' + sparse.columns);
+    if (!/\| 10 \|  \|$/.test(sparse.markdown.split('\n')[2])) throw new Error('sparse row did not land in the Total column:\n' + sparse.markdown);
+
+    const pipeWords = [
+      { line: 1, top: 10, left: 10, width: 30, height: 20, text: 'A|B' },
+      { line: 1, top: 10, left: 100, width: 20, height: 20, text: 'C' },
+      { line: 2, top: 50, left: 10, width: 20, height: 20, text: 'x|y' },
+      { line: 2, top: 50, left: 100, width: 20, height: 20, text: 'z' },
+      { line: 3, top: 90, left: 10, width: 20, height: 20, text: 'p' },
+      { line: 3, top: 90, left: 100, width: 20, height: 20, text: 'q' }
+    ];
+    const pipes = ocr.buildMarkdown(tsvOf(pipeWords), 'A|B C\nx|y z\np q');
+    if (!pipes.table) throw new Error('pipe test table was not detected');
+    if (pipes.markdown.indexOf('A\\|B') < 0 || pipes.markdown.indexOf('x\\|y') < 0) throw new Error('pipes were not escaped: ' + pipes.markdown);
+
+    console.log('ok   image OCR layout (table, prose, sparse columns, escaping)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR image OCR layout: ' + err.message);
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
