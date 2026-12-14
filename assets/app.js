@@ -539,15 +539,59 @@
     }
   }
 
-  function downloadAll() {
+  /* ZIP archives are the one download browsers like to quarantine: Edge's
+     SmartScreen may leave doc2ai-output.zip in a temporary folder until the
+     user finds the "Keep" prompt, so it never shows up in Downloads. When the
+     File System Access API is available, ask for the destination up front and
+     write the archive straight there (Downloads is the default). Browsers
+     without the API fall back to the normal download link. */
+  async function downloadAll() {
     if (!state.results.length) return;
-    var bytes = D2A.convert.buildOutputZip(state.results, state.failures, {
+    var opts = {
       name: state.results.length + ' documents',
       includeBundle: els.optBundle.checked,
       includeManifest: els.optManifest.checked
-    });
-    download('doc2ai-output.zip', bytes, 'application/zip');
-    toast('Downloading doc2ai-output.zip (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ') — check your Downloads folder', 4200);
+    };
+    var filename = 'doc2ai-output.zip';
+    var handle = null;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          startIn: 'downloads',
+          types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }]
+        });
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          toast('ZIP save cancelled — click Download ZIP to try again.', 3400);
+          return;
+        }
+        /* NotAllowedError, SecurityError, no user activation: use the link. */
+      }
+    }
+
+    var bytes;
+    try {
+      bytes = D2A.convert.buildOutputZip(state.results, state.failures, opts);
+    } catch (e) {
+      toast('Could not build the ZIP: ' + (e && e.message ? e.message : e), 6000);
+      return;
+    }
+
+    if (handle) {
+      try {
+        var writable = await handle.createWritable();
+        await writable.write(bytes);
+        await writable.close();
+        toast('Saved ' + (handle.name || filename) + ' (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ')', 4200);
+        return;
+      } catch (e) {
+        /* Could not write there; fall through to a regular download. */
+      }
+    }
+
+    download(filename, bytes, 'application/zip');
+    toast('Downloading ' + filename + ' (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ') — check your Downloads folder', 4200);
   }
 
   async function copyActive() {
