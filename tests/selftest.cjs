@@ -334,6 +334,54 @@ trailer << /Size 6 /Root 1 0 R >>
   return new Uint8Array(Buffer.concat([head, streamBytes, tail]));
 }
 
+/* ------------------------------------------------------------------ stroked table pdf */
+
+function makeStrokedTablePdf() {
+  /* Like report generators (and "Debtors Summary"): absolute Td text runs,
+     borders as stroked "m ... l S" segments, the header only draws interior
+     verticals, and one customer cell wraps onto a second line. */
+  const lines = ['0.5 w'];
+  // header row: interior verticals only (outer border provided by the body)
+  [150, 260, 370].forEach(function (x) { lines.push(x + ' 700 m ' + x + ' 680 l S'); });
+  // row 1
+  lines.push('40 680 m 480 680 l S');
+  [40, 150, 260, 370, 480].forEach(function (x) { lines.push(x + ' 680 m ' + x + ' 660 l S'); });
+  // row 2
+  lines.push('40 660 m 480 660 l S', '40 640 m 480 640 l S');
+  [40, 150, 260, 370, 480].forEach(function (x) { lines.push(x + ' 660 m ' + x + ' 640 l S'); });
+  // row 3
+  lines.push('40 640 m 480 640 l S');
+  [40, 150, 260, 370, 480].forEach(function (x) { lines.push(x + ' 640 m ' + x + ' 620 l S'); });
+  lines.push('40 620 m 480 620 l S');
+
+  const txt = function (x, y, t) {
+    lines.push('q 0 g 0 Tr BT ' + x + ' ' + y + ' Td (' + t + ') Tj ET Q');
+  };
+  txt(44, 688, 'Customer'); txt(153, 688, 'Currency'); txt(268, 688, 'Amount'); txt(380, 688, 'Balance');
+  txt(44, 668, 'ACME LTD - 097'); txt(153, 668, 'ZMW'); txt(320, 668, '1,000.00'); txt(430, 668, '1,000.00');
+  txt(44, 651, 'Long Customer Name -'); txt(44, 643, 'ZMW');
+  txt(153, 648, 'ZMW'); txt(320, 648, '1,234.00'); txt(430, 648, '1,234.00');
+  txt(44, 628, 'Beta Traders'); txt(153, 628, 'USD'); txt(320, 628, '50.00'); txt(430, 628, '50.00');
+
+  const content = lines.join('\n');
+  const streamBytes = Buffer.from(content, 'latin1');
+  const head = Buffer.from(`%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length ${streamBytes.length} >>
+stream
+`, 'latin1');
+  const tail = Buffer.from(`
+endstream
+endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF
+`, 'latin1');
+  return new Uint8Array(Buffer.concat([head, streamBytes, tail]));
+}
+
 /* ------------------------------------------------------------------ odt */
 
 function makeOdt() {
@@ -454,6 +502,13 @@ const CASES = [
   ['zipped.pdf', makePdf(true), ['# Annual Summary', 'eighteen percent', '## Table of Contents', '- 1. Overview ... 2']],
   ['modern.pdf', makeModernPdf(), ['ABCD', 'fi']],
   ['table.pdf', makeTablePdf(), ['| Service | Change | Endpoint |', '| Device Setup | No changes | /init/device |', '| Sales | Reward management added | /sales/save |']],
+  ['stroked.pdf', makeStrokedTablePdf(), [
+    '| Customer | Currency | Amount | Balance |',
+    '| --- | --- | --- | --- |',
+    '| ACME LTD - 097 | ZMW | 1,000.00 | 1,000.00 |',
+    '| Long Customer Name - ZMW | ZMW | 1,234.00 | 1,234.00 |',
+    '| Beta Traders | USD | 50.00 | 50.00 |'
+  ]],
   ['bundle.zip', makeZipOfDocs(), ['inner/one.csv', '| a | b |', '# Inner Doc']],
   ['charter.odt', makeOdt(), ['# Project Charter', '- Goal one', '| Owner | Role |']],
   ['table.csv', enc.encode('Name,Role,Score\nAna,"Eng, Sr",9\nBo,Ops,7\n'), ['| Name | Role | Score |', 'Eng, Sr']],

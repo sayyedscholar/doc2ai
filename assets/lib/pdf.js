@@ -703,6 +703,8 @@
     var bufSize = 0;
     var curY = 0;
     var curX = 0;
+    var lineOriginX = 0;
+    var lineOriginY = 0;
     var lineX = 0;
     var cells = [];
     var cell = null;
@@ -712,9 +714,31 @@
     var tm = [1, 0, 0, 1, 0, 0];
     var tmScale = 1;
     var ctmScale = 1;
+    /* Table borders are often drawn as stroked paths:
+       "x1 y1 m x2 y2 l S". Track subpaths until the path is painted. */
+    var pathPoint = null;
+    var pathSegs = [];
 
     function effectiveSize() {
       return (fontSize || 12) * tmScale * ctmScale;
+    }
+
+    function resetPath() {
+      pathPoint = null;
+      pathSegs = [];
+    }
+
+    function strokeRules() {
+      for (var pi = 0; pi < pathSegs.length; pi++) {
+        var seg = pathSegs[pi];
+        var dx = Math.abs(seg.x2 - seg.x1);
+        var dy = Math.abs(seg.y2 - seg.y1);
+        if (dx <= 0.5 && dy > 3) {
+          rules.push({ x: seg.x1, y: Math.min(seg.y1, seg.y2), w: 0, h: dy });
+        } else if (dy <= 0.5 && dx >= 8) {
+          rules.push({ x: Math.min(seg.x1, seg.x2), y: seg.y1, w: dx, h: 0 });
+        }
+      }
     }
 
     function flush() {
@@ -803,6 +827,25 @@
       }
 
       switch (op) {
+        case 'm': {
+          if (pending.length >= 2) {
+            var mx = pending[pending.length - 2];
+            var my = pending[pending.length - 1];
+            if (mx && mx.t === 'num' && my && my.t === 'num') pathPoint = { x: mx.v, y: my.v };
+          }
+          break;
+        }
+        case 'l': {
+          if (pending.length >= 2 && pathPoint) {
+            var lx = pending[pending.length - 2];
+            var ly = pending[pending.length - 1];
+            if (lx && lx.t === 'num' && ly && ly.t === 'num') {
+              pathSegs.push({ x1: pathPoint.x, y1: pathPoint.y, x2: lx.v, y2: ly.v });
+              pathPoint = { x: lx.v, y: ly.v };
+            }
+          }
+          break;
+        }
         case 're': {
           if (pending.length >= 4) {
             var rr = pending.slice(pending.length - 4);
@@ -815,23 +858,47 @@
         case 'f': case 'F': case 'f*':
         case 'S': case 's':
         case 'B': case 'B*': case 'b': case 'b*': {
-          /* Thin filled/stroked rectangles are the table grid: Word and most
-             report generators draw every border as its own little rect. */
+          /* Stroked line segments (m/l/S) and thin filled/stroked rectangles
+             are the table grid: Word and report generators draw borders one
+             segment or one little rect at a time. */
+          if (op !== 'f' && op !== 'F' && op !== 'f*') strokeRules();
           if (pendingRect && !pendingRect.clip) {
             var pr = pendingRect;
-            var thin = pr.w <= 3 || pr.h <= 3;
-            var visible = pr.w >= 3 || pr.h >= 3;
-            if (thin && visible && pr.w > 0 && pr.h > 0) rules.push(pr);
+            var aw = Math.abs(pr.w);
+            var ah = Math.abs(pr.h);
+            if (aw <= 3 || ah <= 3) {
+              var visible = aw >= 3 || ah >= 3;
+              if (visible && aw > 0 && ah > 0) {
+                rules.push({
+                  x: pr.w < 0 ? pr.x + pr.w : pr.x,
+                  y: pr.h < 0 ? pr.y + pr.h : pr.y,
+                  w: aw,
+                  h: ah
+                });
+              }
+            }
           }
+          resetPath();
           pendingRect = null;
           break;
         }
-        case 'n': case 'W': case 'W*':
+        case 'n':
+          resetPath();
+          pendingRect = null;
+          break;
+        case 'W': case 'W*':
           pendingRect = null;
           break;
         case 'BT':
+          /* BT resets the text and line matrices: Td/Tm after it are relative
+             to the page origin, not to the previous text run. */
+          if (buf.trim()) flush();
           tm = [1, 0, 0, 1, 0, 0];
           tmScale = 1;
+          lineOriginX = 0;
+          lineOriginY = 0;
+          curX = 0;
+          curY = 0;
           break;
         case 'ET':
           break;
@@ -848,15 +915,28 @@
         case 'Td': {
           var tx = pending[pending.length - 2];
           var ty = pending[pending.length - 1];
-          if (ty && ty.t === 'num' && ty.v !== 0) { flush(); curY -= ty.v; }
-          if (tx && tx.t === 'num') curX += tx.v;
+          if (ty && ty.t === 'num' && ty.v !== 0) {
+            if (buf.trim()) flush();
+            lineOriginY += ty.v;
+          }
+          if (tx && tx.t === 'num') lineOriginX += tx.v;
+          curX = lineOriginX;
+          curY = lineOriginY;
           break;
         }
         case 'TD': {
           var tdx = pending[pending.length - 2];
           var tdy = pending[pending.length - 1];
-          if (tdy && tdy.t === 'num') { leading = -tdy.v; if (tdy.v !== 0) flush(); curY -= tdy.v; }
-          if (tdx && tdx.t === 'num') curX += tdx.v;
+          if (tdy && tdy.t === 'num') {
+            leading = -tdy.v;
+            if (tdy.v !== 0) {
+              if (buf.trim()) flush();
+              lineOriginY += tdy.v;
+            }
+          }
+          if (tdx && tdx.t === 'num') lineOriginX += tdx.v;
+          curX = lineOriginX;
+          curY = lineOriginY;
           break;
         }
         case 'Tm': {
@@ -874,21 +954,25 @@
               var s2 = Math.sqrt(tvc * tvc + td.v * td.v);
               tmScale = Math.max(s1, s2) || 1;
             }
+            var prevY = curY;
+            var newY = f && f.t === 'num' ? f.v : prevY;
             if (f && f.t === 'num') {
-              if (Math.abs(f.v - curY) > 0.5 && buf.trim()) flush();
-              curY = f.v;
+              if (Math.abs(newY - prevY) > 0.5 && buf.trim()) flush();
+              lineOriginY = newY;
             }
             if (e && e.t === 'num') {
               var newX = e.v;
-              if (buf && !buf.endsWith(' ') && Math.abs((f && f.t === 'num' ? f.v : curY) - curY) <= 0.5) {
+              if (buf && !buf.endsWith(' ') && Math.abs(newY - prevY) <= 0.5) {
                 var eff = effectiveSize();
                 var gap = newX - curX;
                 if (gap > eff * 0.22) {
                   buf += ' ';
                 }
               }
-              curX = newX;
+              lineOriginX = newX;
             }
+            curX = lineOriginX;
+            curY = lineOriginY;
           }
           break;
         }
@@ -910,7 +994,9 @@
         }
         case 'T*':
           flush();
-          curY -= leading || fontSize * 1.2;
+          lineOriginY -= leading || fontSize * 1.2;
+          curX = lineOriginX;
+          curY = lineOriginY;
           break;
         case 'Tj': {
           var t = pending[pending.length - 1];
@@ -922,21 +1008,32 @@
           if (arr && arr.t === 'arr') {
             arr.v.forEach(function (item) {
               if (item.t === 'str') show(item.v);
-              else if (item.t === 'num' && item.v < -120) buf += ' ';
+              else if (item.t === 'num') {
+                var adv = (-item.v / 1000) * effectiveSize();
+                curX += adv;
+                if (item.v < -120) {
+                  if (buf && !/\s$/.test(buf)) buf += ' ';
+                  if (cell && adv <= effectiveSize() * 1.05 && !/\s$/.test(cell.text)) cell.text += ' ';
+                }
+              }
             });
           }
           break;
         }
         case "'": {
           flush();
-          curY -= leading || fontSize * 1.2;
+          lineOriginY -= leading || fontSize * 1.2;
+          curX = lineOriginX;
+          curY = lineOriginY;
           var ts = pending[pending.length - 1];
           if (ts && ts.t === 'str') show(ts.v);
           break;
         }
         case '"': {
           flush();
-          curY -= leading || fontSize * 1.2;
+          lineOriginY -= leading || fontSize * 1.2;
+          curX = lineOriginX;
+          curY = lineOriginY;
           var tss = pending[pending.length - 1];
           if (tss && tss.t === 'str') show(tss.v);
           break;
@@ -977,7 +1074,7 @@
           var raw = String(c.text || '');
           var t = raw.replace(/\s+/g, ' ').trim();
           if (!t) return;
-          row.cells.push({ x: c.x, end: c.end, text: t, lead: /^\s/.test(raw), trail: /\s$/.test(raw) });
+          row.cells.push({ x: c.x, end: c.end, y: l.y, text: t, lead: /^\s/.test(raw), trail: /\s$/.test(raw) });
         });
       });
       row.cells.sort(function (a, b) { return a.x - b.x; });
@@ -997,7 +1094,11 @@
       if (!s) {
         s = p.text;
       } else {
-        s += (prev && (prev.trail || p.lead) ? ' ' : '') + p.text;
+        /* Chunks on one line without whitespace are a word split by kerning;
+           lines on different baselines are a wrapped cell and need a space. */
+        var wrapped = prev && prev.y !== undefined && p.y !== undefined &&
+                      Math.abs(prev.y - p.y) > 0.6;
+        s += (prev && (prev.trail || p.lead || wrapped) ? ' ' : '') + p.text;
       }
       prev = p;
     });
@@ -1025,6 +1126,23 @@
     if (a.length !== b.length) return false;
     for (var i = 0; i < a.length; i++) {
       if (Math.abs(a[i] - b[i]) > tol) return false;
+    }
+    return true;
+  }
+
+  /* Some report generators draw the outer border of a table only on the body
+     or only on the header. Two row bands still belong to one table when one
+     set of borders contains the other (up to two missing outer edges). */
+  function edgesCompatible(a, b, tol) {
+    if (edgesMatch(a, b, tol)) return true;
+    var shortA = a.length <= b.length ? a : b;
+    var longA = shortA === a ? b : a;
+    if (longA.length - shortA.length > 2) return false;
+    var j = 0;
+    for (var i = 0; i < shortA.length; i++) {
+      while (j < longA.length && longA[j] < shortA[i] - tol) j++;
+      if (j >= longA.length || Math.abs(longA[j] - shortA[i]) > tol) return false;
+      j++;
     }
     return true;
   }
@@ -1071,12 +1189,14 @@
     var cur = null;
     bands.forEach(function (b) {
       var prev = cur ? cur.bands[cur.bands.length - 1] : null;
-      var same = prev && prev.bottom - b.top <= 4 && prev.bottom - b.top >= -2 &&
-                 edgesMatch(prev.edges, b.edges, 3.5);
+      var adjacent = prev && prev.bottom - b.top <= 4 && prev.bottom - b.top >= -2;
+      var same = adjacent && edgesCompatible(cur.edges, b.edges, 3.5);
       if (same) {
         cur.bands.push(b);
         if (b.bottom < cur.bottom) cur.bottom = b.bottom;
         if (b.top > cur.top) cur.top = b.top;
+        /* Keep the most complete set of column borders. */
+        if (b.edges.length > cur.edges.length) cur.edges = b.edges;
       } else {
         cur = { top: b.top, bottom: b.bottom, edges: b.edges, bands: [b] };
         regions.push(cur);
@@ -1170,7 +1290,7 @@
                decorative lines, not a table cell. */
             if (crossed >= 2) badChunks++;
           }
-          grid[bi][ci].push({ x: c.x, y: row.y, text: c.text, lead: c.lead, trail: c.trail });
+          grid[bi][ci].push({ x: c.x, y: typeof c.y === 'number' ? c.y : row.y, text: c.text, lead: c.lead, trail: c.trail });
         });
       });
 

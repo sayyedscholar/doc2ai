@@ -102,17 +102,136 @@
     return U.uniqueFileNames(state.results, reserved)[entry.id] || U.safeFileName(U.baseName(entry.output || entry.source));
   }
 
-  function download(filename, data, mime) {
-    var blob = data instanceof Uint8Array ? new Blob([data], { type: mime || 'application/octet-stream' }) : new Blob([data], { type: mime || 'text/plain;charset=utf-8' });
+  var SAVE_CANCELLED = { cancelled: true };
+
+  function makeBlob(data, mime) {
+    if (data instanceof Blob) return data;
+    if (data instanceof Uint8Array) return new Blob([data], { type: mime || 'application/octet-stream' });
+    return new Blob([String(data)], { type: mime || 'text/plain;charset=utf-8' });
+  }
+
+  function pickerTypes(filename, mime) {
+    if (!mime) return null;
+    var extMatch = /\.([a-z0-9]+)$/i.exec(filename);
+    if (!extMatch) return null;
+    var ext = '.' + extMatch[1].toLowerCase();
+    var accept = {};
+    accept[mime.split(';')[0]] = [ext];
+    return [{ description: ext.slice(1).toUpperCase() + ' file', accept: accept }];
+  }
+
+  /* Ask the browser where to save (Downloads by default). Returns a file
+     handle, SAVE_CANCELLED, or null when the picker cannot be used. */
+  async function chooseSaveTarget(filename, mime) {
+    if (typeof window.showSaveFilePicker !== 'function') return null;
+    var base = { suggestedName: filename, startIn: 'downloads' };
+    var types = pickerTypes(filename, mime);
+    try {
+      return await window.showSaveFilePicker(types ? { suggestedName: filename, startIn: 'downloads', types: types } : base);
+    } catch (e) {
+      if (e && e.name === 'AbortError') return SAVE_CANCELLED;
+      /* Some browsers reject a MIME/extension pair in "types"; retry without. */
+      if (types) {
+        try {
+          return await window.showSaveFilePicker(base);
+        } catch (e2) {
+          if (e2 && e2.name === 'AbortError') return SAVE_CANCELLED;
+        }
+      }
+      return null;
+    }
+  }
+
+  async function writeToHandle(handle, blob) {
+    var writable = await handle.createWritable();
+    try {
+      await writable.write(blob);
+      await writable.close();
+    } catch (e) {
+      try { if (writable.abort) await writable.abort(); } catch (e2) { /* ignore */ }
+      throw e;
+    }
+  }
+
+  function isIOS() {
+    var ua = navigator.userAgent || '';
+    return /iP(hone|ad|od)/.test(ua) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  /* iOS Safari/WebViews sometimes ignore a blob anchor click, so offer the
+     native share sheet ("Save to Files") first. */
+  async function shareFile(filename, blob) {
+    try {
+      if (!navigator.share || !navigator.canShare) return null;
+      var file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+      if (!navigator.canShare({ files: [file] })) return null;
+      await navigator.share({ files: [file], title: filename });
+      return 'shared';
+    } catch (e) {
+      if (e && e.name === 'AbortError') return 'cancelled';
+      return null;
+    }
+  }
+
+  function anchorDownload(filename, blob) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = U.safeFileName(filename);
+    a.download = filename;
     a.rel = 'noopener';
+    a.style.display = 'none';
     document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    try { a.click(); } catch (e) { /* ignore */ }
+    /* Keep the anchor and blob URL alive for a while: removing or revoking
+       them too early cancels slower or larger downloads on mobile browsers. */
+    setTimeout(function () {
+      if (a.parentNode) a.parentNode.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 60000);
+  }
+
+  async function deliverFile(filename, blob, note) {
+    if (isIOS()) {
+      var shared = await shareFile(filename, blob);
+      if (shared === 'shared') {
+        toast('Choose "Save to Files" to save ' + filename, 4200);
+        return;
+      }
+      if (shared === 'cancelled') return;
+    }
+    if (typeof navigator.msSaveOrOpenBlob === 'function') {
+      try {
+        navigator.msSaveOrOpenBlob(blob, filename);
+        toast('Downloading ' + filename + (note || '') + ' — check your Downloads folder', 4200);
+        return;
+      } catch (e) { /* fall through */ }
+    }
+    anchorDownload(filename, blob);
+    toast('Downloading ' + filename + (note || '') + ' — check your Downloads folder', 4200);
+  }
+
+  /* Save a file through the save picker when available (writes straight to
+     the chosen folder, usually Downloads, and skips browser download
+     quarantine), otherwise through the normal link/share fallbacks. */
+  async function saveFile(filename, data, mime, note) {
+    filename = U.safeFileName(filename);
+    var blob = makeBlob(data, mime);
+    var handle = await chooseSaveTarget(filename, mime);
+    if (handle === SAVE_CANCELLED) {
+      toast('Save cancelled.', 2400);
+      return;
+    }
+    if (handle) {
+      try {
+        await writeToHandle(handle, blob);
+        toast('Saved ' + (handle.name || filename), 4200);
+        return;
+      } catch (e) {
+        /* Could not write there; fall through to the normal download. */
+      }
+    }
+    await deliverFile(filename, blob, note);
   }
 
   async function copyText(text) {
@@ -520,31 +639,24 @@
 
   /* ---------------- actions ---------------- */
 
-  function downloadActive() {
+  async function downloadActive() {
     var tab = activeTabObject();
     if (!tab) {
       toast('Select a file tab first.');
       return;
     }
     if (tab.kind === 'doc') {
-      var name = downloadName(tab.entry);
-      download(name, tab.entry.aiMarkdown, 'text/markdown;charset=utf-8');
-      toast('Downloading ' + name + ' — check your Downloads folder', 3400);
+      await saveFile(downloadName(tab.entry), tab.entry.aiMarkdown, 'text/markdown;charset=utf-8');
     } else if (tab.kind === 'bundle') {
-      download('bundle.ai.md', currentBundle(), 'text/markdown;charset=utf-8');
-      toast('Downloading bundle.ai.md — check your Downloads folder', 3400);
+      await saveFile('bundle.ai.md', currentBundle(), 'text/markdown;charset=utf-8');
     } else {
-      download('manifest.ai.json', currentManifest(), 'application/json;charset=utf-8');
-      toast('Downloading manifest.ai.json — check your Downloads folder', 3400);
+      await saveFile('manifest.ai.json', currentManifest(), 'application/json;charset=utf-8');
     }
   }
 
-  /* ZIP archives are the one download browsers like to quarantine: Edge's
-     SmartScreen may leave doc2ai-output.zip in a temporary folder until the
-     user finds the "Keep" prompt, so it never shows up in Downloads. When the
-     File System Access API is available, ask for the destination up front and
-     write the archive straight there (Downloads is the default). Browsers
-     without the API fall back to the normal download link. */
+  /* Ask for the destination before building the archive (keeps the click's
+     user activation valid for the picker), then write it directly. Browsers
+     without the File System Access API use the normal download fallbacks. */
   async function downloadAll() {
     if (!state.results.length) return;
     var opts = {
@@ -553,21 +665,10 @@
       includeManifest: els.optManifest.checked
     };
     var filename = 'doc2ai-output.zip';
-    var handle = null;
-    if (typeof window.showSaveFilePicker === 'function') {
-      try {
-        handle = await window.showSaveFilePicker({
-          suggestedName: filename,
-          startIn: 'downloads',
-          types: [{ description: 'ZIP archive', accept: { 'application/zip': ['.zip'] } }]
-        });
-      } catch (e) {
-        if (e && e.name === 'AbortError') {
-          toast('ZIP save cancelled — click Download ZIP to try again.', 3400);
-          return;
-        }
-        /* NotAllowedError, SecurityError, no user activation: use the link. */
-      }
+    var handle = await chooseSaveTarget(filename, 'application/zip');
+    if (handle === SAVE_CANCELLED) {
+      toast('ZIP save cancelled — click Download ZIP to try again.', 3400);
+      return;
     }
 
     var bytes;
@@ -578,20 +679,19 @@
       return;
     }
 
+    var blob = makeBlob(bytes, 'application/zip');
+    var note = ' (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ')';
     if (handle) {
       try {
-        var writable = await handle.createWritable();
-        await writable.write(bytes);
-        await writable.close();
-        toast('Saved ' + (handle.name || filename) + ' (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ')', 4200);
+        await writeToHandle(handle, blob);
+        toast('Saved ' + (handle.name || filename) + note, 4200);
         return;
       } catch (e) {
         /* Could not write there; fall through to a regular download. */
       }
     }
 
-    download(filename, bytes, 'application/zip');
-    toast('Downloading ' + filename + ' (' + state.results.length + ' file' + (state.results.length === 1 ? '' : 's') + ') — check your Downloads folder', 4200);
+    await deliverFile(filename, blob, note);
   }
 
   async function copyActive() {
