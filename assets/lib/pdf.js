@@ -348,30 +348,36 @@
     return n && n.t === 'num' ? n.v : null;
   };
 
-  PdfDoc.prototype.streamText = async function (dictNode) {
-    var d = this.resolve(dictNode);
-    if (!d || !d.stream) return '';
-    var data = d.stream;
+  function filterNames(d) {
     var filter = d.v.Filter;
-    var filters = [];
-    if (filter) {
-      if (filter.t === 'name') filters = [filter.v];
-      else if (filter.t === 'arr') filters = filter.v.map(function (f) { return f.v; });
-    }
+    if (!filter) return [];
+    if (filter.t === 'name') return [filter.v];
+    if (filter.t === 'arr') return filter.v.map(function (f) { return f && f.t === 'name' ? f.v : ''; }).filter(Boolean);
+    return [];
+  }
+
+  /* Decode a stream's bytes through its filters. Image data (DCTDecode /
+     JPXDecode) is returned untouched by the caller; text streams only use the
+     lossless filters handled here. */
+  async function decodeStream(doc, dictNode) {
+    var d = doc.resolve(dictNode);
+    if (!d || !d.stream) return new Uint8Array(0);
+    var data = d.stream;
+    var filters = filterNames(d);
     var parms = d.v.DecodeParms || d.v.DP;
     for (var i = 0; i < filters.length; i++) {
       var f = filters[i];
       if (f === 'FlateDecode' || f === 'Fl') {
         data = await inflate(data, 'zlib');
         if (parms) {
-          var p = this.resolve(parms);
-          if (p && p.t === 'arr') p = this.resolve(p.v[i]);
+          var p = doc.resolve(parms);
+          if (p && p.t === 'arr') p = doc.resolve(p.v[i]);
           if (p && p.t === 'dict') {
             data = applyPredictor(data, {
-              Predictor: this.numOf(p.v.Predictor) || 1,
-              Colors: this.numOf(p.v.Colors) || 1,
-              BitsPerComponent: this.numOf(p.v.BitsPerComponent) || 8,
-              Columns: this.numOf(p.v.Columns) || 1
+              Predictor: doc.numOf(p.v.Predictor) || 1,
+              Colors: doc.numOf(p.v.Colors) || 1,
+              BitsPerComponent: doc.numOf(p.v.BitsPerComponent) || 8,
+              Columns: doc.numOf(p.v.Columns) || 1
             });
           }
         }
@@ -379,10 +385,319 @@
         data = new Uint8Array(hexToBytes(U.latin1(data)).split('').map(function (c) { return c.charCodeAt(0); }));
       } else if (f === 'ASCII85Decode') {
         data = ascii85(U.latin1(data));
+      } else if (f === 'RunLengthDecode' || f === 'RL') {
+        data = runLengthDecode(data);
+      } else if (f === 'DCTDecode' || f === 'DCT' || f === 'JPXDecode' || f === 'CCITTFaxDecode' || f === 'JBIG2Decode') {
+        /* Image codecs handled by the image extractor, not text decoding. */
+        return data;
       }
     }
+    return data instanceof Uint8Array ? data : new Uint8Array(data || []);
+  }
+
+  function runLengthDecode(data) {
+    var out = [];
+    var i = 0;
+    while (i < data.length) {
+      var len = data[i++];
+      if (len === 128) break;
+      if (len < 128) {
+        for (var k = 0; k <= len && i < data.length; k++) out.push(data[i++]);
+      } else {
+        var b = data[i++];
+        for (var r = 0; r < 257 - len; r++) out.push(b);
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  PdfDoc.prototype.streamText = async function (dictNode) {
+    var data = await decodeStream(this, dictNode);
     return U.latin1(data);
   };
+  PdfDoc.prototype.streamBytes = function (dictNode) {
+    return decodeStream(this, dictNode);
+  };
+
+  /* ---------------- embedded images (scanned PDF OCR fallback) ---------------- */
+
+  function strBytes(str) {
+    var out = new Uint8Array(str.length);
+    for (var i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 255;
+    return out;
+  }
+
+  var CRC_TABLE = null;
+  function crc32(bytes, start, end) {
+    if (!CRC_TABLE) {
+      CRC_TABLE = new Int32Array(256);
+      for (var n = 0; n < 256; n++) {
+        var c = n;
+        for (var k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        CRC_TABLE[n] = c;
+      }
+    }
+    var crc = -1;
+    for (var i = start; i < end; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+    return (crc ^ -1) >>> 0;
+  }
+
+  function adler32(bytes) {
+    var a = 1;
+    var b = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      a = (a + bytes[i]) % 65521;
+      b = (b + a) % 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  function concatBytes(parts) {
+    var total = 0;
+    parts.forEach(function (p) { total += p.length; });
+    var out = new Uint8Array(total);
+    var off = 0;
+    parts.forEach(function (p) { out.set(p, off); off += p.length; });
+    return out;
+  }
+
+  function pngChunk(type, data) {
+    var typeBytes = strBytes(type);
+    var body = concatBytes([typeBytes, data]);
+    var out = new Uint8Array(12 + data.length);
+    var view = new DataView(out.buffer);
+    view.setUint32(0, data.length);
+    out.set(body, 4);
+    view.setUint32(8 + data.length, crc32(out, 4, 8 + data.length));
+    return out;
+  }
+
+  /* zlib stream using uncompressed ("stored") deflate blocks: no compressor
+     dependency, valid for every PNG decoder. */
+  function zlibStore(data) {
+    var parts = [new Uint8Array([0x78, 0x01])];
+    var off = 0;
+    do {
+      var len = Math.min(65535, data.length - off);
+      var final = off + len >= data.length ? 1 : 0;
+      var head = new Uint8Array(5);
+      head[0] = final;
+      head[1] = len & 255;
+      head[2] = (len >> 8) & 255;
+      head[3] = ~len & 255;
+      head[4] = (~len >> 8) & 255;
+      parts.push(head, data.subarray(off, off + len));
+      off += len;
+    } while (off < data.length);
+    var check = new Uint8Array(4);
+    new DataView(check.buffer).setUint32(0, adler32(data));
+    parts.push(check);
+    return concatBytes(parts);
+  }
+
+  /* Encode 8-bit pixels as PNG: colorType 0 (grey) or 2 (RGB). */
+  function encodePng(width, height, pixels, colorType) {
+    var channels = colorType === 2 ? 3 : 1;
+    var rowLen = width * channels;
+    var raw = new Uint8Array((rowLen + 1) * height);
+    for (var y = 0; y < height; y++) {
+      var dst = y * (rowLen + 1);
+      raw[dst] = 0;
+      raw.set(pixels.subarray(y * rowLen, y * rowLen + rowLen), dst + 1);
+    }
+    var ihdr = new Uint8Array(13);
+    var iv = new DataView(ihdr.buffer);
+    iv.setUint32(0, width);
+    iv.setUint32(4, height);
+    ihdr[8] = 8;          // bit depth
+    ihdr[9] = colorType;  // 0 grey, 2 RGB
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    var sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    return concatBytes([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', zlibStore(raw)), pngChunk('IEND', new Uint8Array(0))]);
+  }
+
+  async function colorSpaceInfo(doc, csNode) {
+    var cs = doc.resolve(csNode);
+    if (!cs) return null;
+    if (cs.t === 'name') {
+      var n = cs.v;
+      if (n === 'DeviceRGB' || n === 'RGB') return { comps: 3, kind: 'rgb' };
+      if (n === 'DeviceGray' || n === 'G') return { comps: 1, kind: 'gray' };
+      if (n === 'DeviceCMYK' || n === 'CMYK') return { comps: 4, kind: 'cmyk' };
+      return null;
+    }
+    if (cs.t === 'arr' && cs.v.length) {
+      var head = doc.resolve(cs.v[0]);
+      var name = head && head.t === 'name' ? head.v : null;
+      if (name === 'ICCBased' && cs.v[1]) {
+        var profile = doc.resolve(cs.v[1]);
+        var count = profile ? doc.numOf(profile.v.N) : null;
+        if (count === 1) return { comps: 1, kind: 'gray' };
+        if (count === 3) return { comps: 3, kind: 'rgb' };
+        if (count === 4) return { comps: 4, kind: 'cmyk' };
+        return null;
+      }
+      if (name === 'CalRGB') return { comps: 3, kind: 'rgb' };
+      if (name === 'CalGray') return { comps: 1, kind: 'gray' };
+      if (name === 'CalCMYK') return { comps: 4, kind: 'cmyk' };
+      if (name === 'Indexed' || name === 'I') {
+        var base = await colorSpaceInfo(doc, cs.v[1]);
+        if (!base || base.kind === 'indexed') return null;
+        var lookupNode = doc.resolve(cs.v[3]);
+        var lookup = null;
+        if (lookupNode && lookupNode.stream) lookup = await decodeStream(doc, lookupNode);
+        else if (lookupNode && lookupNode.t === 'str') lookup = strBytes(lookupNode.v);
+        if (!lookup) return null;
+        return { comps: 1, kind: 'indexed', base: base, lookup: lookup };
+      }
+    }
+    return null;
+  }
+
+  /* Convert decoded PDF image samples to 8-bit RGB + PNG bytes. */
+  function rawImageToPng(info, data) {
+    var width = info.width;
+    var height = info.height;
+    var bpc = info.bpc;
+    var cs = info.colorSpace;
+    var decode = info.decode;
+    var channels = cs.comps;
+    var rowBytes = Math.ceil((width * channels * bpc) / 8);
+    if (!width || !height || data.length < rowBytes * height) return null;
+
+    function invert(channel) {
+      if (!decode || decode.length < channels * 2) return false;
+      return decode[channel * 2] > decode[channel * 2 + 1];
+    }
+
+    var rgb = new Uint8Array(width * height * 3);
+    var palette = cs.kind === 'indexed' ? cs.lookup : null;
+    var baseComps = cs.kind === 'indexed' ? cs.base.comps : channels;
+    var channelsOut = 3;
+
+    for (var y = 0; y < height; y++) {
+      var rowStart = y * rowBytes;
+      for (var x = 0; x < width; x++) {
+        var r = 0, g = 0, b = 0;
+        if (cs.kind === 'indexed' && bpc <= 8) {
+          var bitPos = x * bpc;
+          var byteVal = data[rowStart + (bitPos >> 3)];
+          var shift = 8 - bpc - (bitPos & 7);
+          var value = (byteVal >> shift) & ((1 << bpc) - 1);
+          if (invert(0)) value = ((1 << bpc) - 1) - value;
+          var maxIndex = palette ? Math.floor(palette.length / baseComps) - 1 : 0;
+          var idx = Math.max(0, Math.min(maxIndex, value));
+          var p0 = idx * baseComps;
+          if (cs.base.kind === 'rgb') { r = palette[p0]; g = palette[p0 + 1]; b = palette[p0 + 2]; }
+          else if (cs.base.kind === 'gray') { r = g = b = palette[p0]; }
+          else if (cs.base.kind === 'cmyk') {
+            var kk = palette[p0 + 3] / 255;
+            r = Math.round(palette[p0] * (1 - kk)); g = Math.round(palette[p0 + 1] * (1 - kk)); b = Math.round(palette[p0 + 2] * (1 - kk));
+          }
+        } else if (bpc === 8) {
+          var off = rowStart + x * channels;
+          if (cs.kind === 'gray') {
+            var gv = data[off];
+            if (invert(0)) gv = 255 - gv;
+            r = g = b = gv;
+          } else if (cs.kind === 'rgb') {
+            r = data[off]; g = data[off + 1]; b = data[off + 2];
+            if (invert(0)) r = 255 - r;
+            if (invert(1)) g = 255 - g;
+            if (invert(2)) b = 255 - b;
+          } else if (cs.kind === 'cmyk') {
+            var c = data[off], m = data[off + 1], ye = data[off + 2], k = data[off + 3];
+            if (invert(0)) c = 255 - c;
+            if (invert(1)) m = 255 - m;
+            if (invert(2)) ye = 255 - ye;
+            if (invert(3)) k = 255 - k;
+            r = 255 - Math.min(255, c + k);
+            g = 255 - Math.min(255, m + k);
+            b = 255 - Math.min(255, ye + k);
+          }
+        } else if (bpc === 1 && cs.kind === 'gray') {
+          var bp = x;
+          var bv = (data[rowStart + (bp >> 3)] >> (7 - (bp & 7))) & 1;
+          if (invert(0)) bv = 1 - bv;
+          r = g = b = bv ? 255 : 0;
+        } else {
+          return null;
+        }
+        var dst = (y * width + x) * 3;
+        rgb[dst] = r; rgb[dst + 1] = g; rgb[dst + 2] = b;
+      }
+    }
+    return { bytes: encodePng(width, height, rgb, 2), width: width, height: height, mime: 'image/png', name: 'image.png' };
+  }
+
+  /* Find image XObjects referenced by a page (directly or inside form
+     XObjects). Returns the decodable images sorted largest first. */
+  async function extractPageImages(doc, page) {
+    var found = [];
+    var seen = new Set();
+
+    async function scanResources(resources, depth) {
+      if (!resources || depth > 3) return;
+      var xobjects = doc.get(resources, 'XObject');
+      var dict = doc.resolve(xobjects);
+      if (!dict || dict.t !== 'dict') return;
+      var names = Object.keys(dict.v);
+      for (var i = 0; i < names.length; i++) {
+        var ref = dict.v[names[i]];
+        var obj = doc.resolve(ref);
+        if (!obj) continue;
+        var id = ref && ref.t === 'ref' ? ref.v : null;
+        if (id != null) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+        }
+        var subtype = doc.nameOf(obj.v.Subtype);
+        if (subtype === 'Form') {
+          await scanResources(obj.v.Resources, depth + 1);
+          continue;
+        }
+        if (subtype !== 'Image') continue;
+        var width = doc.numOf(obj.v.Width);
+        var height = doc.numOf(obj.v.Height);
+        if (!width || !height) continue;
+        var filters = filterNames(obj);
+        var raw = obj.stream || new Uint8Array(0);
+        if (filters.indexOf('DCTDecode') >= 0 || filters.indexOf('DCT') >= 0) {
+          found.push({ bytes: raw, width: width, height: height, area: width * height, mime: 'image/jpeg', name: 'image.jpg' });
+          continue;
+        }
+        if (filters.indexOf('JPXDecode') >= 0 || filters.indexOf('CCITTFaxDecode') >= 0 || filters.indexOf('JBIG2Decode') >= 0) continue;
+        try {
+          var data = await decodeStream(doc, obj);
+          var cs = await colorSpaceInfo(doc, obj.v.ColorSpace);
+          if (!cs) continue;
+          var decodeNode = doc.resolve(obj.v.Decode);
+          var decode = null;
+          if (decodeNode && decodeNode.t === 'arr') {
+            decode = decodeNode.v.map(function (v) { return v && v.t === 'num' ? v.v : null; });
+          }
+          var info = {
+            width: width,
+            height: height,
+            bpc: doc.numOf(obj.v.BitsPerComponent) || 8,
+            colorSpace: cs,
+            decode: decode
+          };
+          var png = rawImageToPng(info, data);
+          if (png) {
+            png.area = width * height;
+            found.push(png);
+          }
+        } catch (e) { /* skip undecodable image */ }
+      }
+    }
+
+    await scanResources(page.resources, 0);
+    found.sort(function (a, b) { return b.area - a.area; });
+    return found;
+  }
 
   function ascii85(str) {
     var out = [];
@@ -1614,9 +1929,15 @@
 
     var sections = [];
     var textPages = 0;
+    var ocrPages = 0;
+    var ocrSkipped = 0;
+    var ocrError = '';
     var allText = '';
     var maxPages = opts.maxPages || 400;
+    var maxOcrPages = opts.maxOcrPages || 25;
     var multiPage = pages.length > 1;
+    var ocr = D2A.ocr;
+    var canOcr = opts.ocr !== false && ocr && typeof ocr.recognize === 'function' && typeof document !== 'undefined';
 
     for (var i = 0; i < pages.length && i < maxPages; i++) {
       var lines = [];
@@ -1626,7 +1947,61 @@
         lines = [];
       }
       var md = linesToMarkdown(lines);
-      if (md.trim()) {
+      var pageText = md.trim();
+      /* A page with real selectable text is done. A page with no text (or
+         only a stray page number/header) is treated as scanned. */
+      if (pageText.length >= 12) {
+        textPages++;
+        allText += md + '\n\n';
+        sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + md : md);
+        continue;
+      }
+
+      /* Scanned page: OCR its embedded images. */
+      var usedOcr = false;
+      var ocrMarkdown = '';
+      if (canOcr && !ocrError && ocrPages < maxOcrPages) {
+        try {
+          var images = await extractPageImages(doc, pages[i]);
+          if (images.length) {
+            var largest = images[0].area;
+            var chosen = images.filter(function (im, idx) {
+              return idx === 0 || (im.area >= largest * 0.35 && idx < 4);
+            });
+            for (var ii = 0; ii < chosen.length; ii++) {
+              var img = chosen[ii];
+              if (typeof opts.onProgress === 'function') {
+                opts.onProgress({ status: 'OCR page ' + (i + 1) + '/' + pages.length, progress: 0 });
+              }
+              var ores = await ocr.recognize(img.bytes, img.name, {
+                onProgress: (function (pageNo) {
+                  return function (p) {
+                    if (typeof opts.onProgress === 'function' && p) {
+                      opts.onProgress({ status: 'OCR page ' + pageNo + '/' + pages.length + ': ' + p.status, progress: p.progress });
+                    }
+                  };
+                })(i + 1)
+              });
+              var piece = resultText(ores);
+              if (piece && piece.trim()) ocrMarkdown += (ocrMarkdown ? '\n\n' : '') + piece.trim();
+            }
+          }
+        } catch (e) {
+          ocrError = e && e.message ? e.message : String(e);
+        }
+        if (ocrMarkdown.trim()) {
+          usedOcr = true;
+          ocrPages++;
+          var combinedText = pageText && ocrMarkdown.indexOf(pageText) < 0 ? pageText + '\n\n' + ocrMarkdown : ocrMarkdown;
+          var cleanOcr = U.collapseBlankLines(combinedText);
+          allText += cleanOcr + '\n\n';
+          sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + cleanOcr : cleanOcr);
+        }
+      } else if (canOcr && !ocrError && ocrPages >= maxOcrPages) {
+        ocrSkipped++;
+      }
+
+      if (!usedOcr && pageText) {
         textPages++;
         allText += md + '\n\n';
         sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + md : md);
@@ -1636,13 +2011,23 @@
     if (!pages.length) {
       warnings.push('No pages could be located in this PDF. It may be damaged or use an unusual structure.');
     }
-    if (pages.length && !textPages) {
-      warnings.push('No selectable text was found. This looks like a scanned/image PDF, which needs OCR — the text layer does not exist.');
+    if (ocrPages) {
+      warnings.push('Scanned page(s) were read with OCR (English). Recognition is approximate — verify numbers, names and symbols.');
+      if (ocrSkipped) warnings.push('OCR was limited to the first ' + maxOcrPages + ' scanned pages (' + ocrSkipped + ' more page(s) had no text layer).');
+    }
+    if (pages.length && !textPages && !ocrPages) {
+      if (ocrError) {
+        warnings.push('No selectable text was found, and OCR fallback could not run: ' + ocrError + '.');
+      } else if (canOcr && opts.ocr !== false) {
+        warnings.push('No selectable text was found. OCR ran on the scanned pages but found no readable text (they may be blank, blurry or use an unsupported image encoding).');
+      } else {
+        warnings.push('No selectable text was found. This looks like a scanned/image PDF, which needs OCR — the text layer does not exist.');
+      }
     }
     if (pages.length > maxPages) warnings.push('Only the first ' + maxPages + ' pages were processed.');
-    if (encrypted && !textPages) warnings.push('Encrypted PDFs cannot be read without the password.');
+    if (encrypted && !textPages && !ocrPages) warnings.push('Encrypted PDFs cannot be read without the password.');
 
-    var markdown = textPages ? U.collapseBlankLines(sections.join('\n\n')) : '_(No extractable text in this PDF. It is most likely a scanned document that requires OCR.)_';
+    var markdown = (textPages || ocrPages) ? U.collapseBlankLines(sections.join('\n\n')) : '_(No extractable text in this PDF. It is most likely a scanned document that requires OCR.)_';
 
     var docTitle = '';
     var h1 = markdown.match(/^#\s+(.+)$/m);
@@ -1652,9 +2037,21 @@
       kind: 'pdf',
       title: docTitle,
       markdown: markdown,
-      meta: { pages: pages.length, pagesWithText: textPages, encrypted: encrypted },
+      ai_ready: (textPages || ocrPages) ? true : false,
+      meta: {
+        pages: pages.length,
+        pagesWithText: textPages,
+        pagesOcr: ocrPages,
+        ocr: ocrPages > 0,
+        encrypted: encrypted
+      },
       warnings: warnings
     };
+  }
+
+  function resultText(result) {
+    if (!result) return '';
+    return typeof result.markdown === 'string' ? result.markdown : (result.text || '');
   }
 
   D2A.converters = D2A.converters || {};
@@ -1666,6 +2063,8 @@
     linesToMarkdown: linesToMarkdown,
     buildRows: buildRows,
     findTableRegions: findTableRegions,
-    findRuledTables: findRuledTables
+    findRuledTables: findRuledTables,
+    extractPageImages: extractPageImages,
+    encodePng: encodePng
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

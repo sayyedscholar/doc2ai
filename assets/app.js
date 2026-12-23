@@ -36,6 +36,7 @@
     copyOneBtn: $('copyOneBtn'),
     downloadOneBtn: $('downloadOneBtn'),
     optFrontMatter: $('optFrontMatter'),
+    optCompact: $('optCompact'),
     optBundle: $('optBundle'),
     optManifest: $('optManifest'),
     themeBtn: $('themeBtn'),
@@ -351,6 +352,7 @@
       if (item.path !== item.name) metaParts.push(U.dirName(item.path));
       if (item.entry) {
         metaParts.push('~' + fmt(item.entry.tokens_est) + ' tokens');
+        if (item.entry.compact) metaParts.push('compact' + (item.entry.compactSaved ? ' (−' + fmt(item.entry.compactSaved) + ' tokens)' : ''));
         if (item.entry.format === 'image') {
           var structure = item.entry.structure || {};
           if (structure.ocr) metaParts.push(structure.ocrConfidence ? 'OCR ' + structure.ocrConfidence + '%' : 'OCR');
@@ -449,6 +451,7 @@
             }.bind(null, item.raw)
           },
           {
+            compact: !!(els.optCompact && els.optCompact.checked),
             onProgress: function (progress) {
               item.progressText = progress.status + (progress.progress > 0 && progress.progress < 1 ? ' ' + Math.round(progress.progress * 100) + '%' : '');
               var now = Date.now();
@@ -530,19 +533,23 @@
 
     var words = 0;
     var tokens = 0;
+    var saved = 0;
     state.results.forEach(function (e) {
       words += e.words || 0;
       tokens += e.tokens_est || 0;
+      if (e.compactSaved) saved += e.compactSaved;
     });
 
     els.resultCount.textContent = String(state.results.length);
     els.stats.textContent = '';
-    [
+    var statPairs = [
       [state.results.length, 'documents'],
       [fmt(words), 'words'],
       ['~' + fmt(tokens), 'tokens'],
       [((Date.now() - state.startedAt) / 1000).toFixed(1) + 's', 'total time']
-    ].forEach(function (pair) {
+    ];
+    if (saved) statPairs.splice(3, 0, ['−' + fmt(saved), 'tokens saved (compact)']);
+    statPairs.forEach(function (pair) {
       var div = document.createElement('div');
       div.className = 'stat';
       var b = document.createElement('b');

@@ -382,6 +382,43 @@ trailer << /Size 6 /Root 1 0 R >>
   return new Uint8Array(Buffer.concat([head, streamBytes, tail]));
 }
 
+/* ------------------------------------------------------- scanned image pdf */
+
+function makeScannedPdf() {
+  /* A page with no text layer: one Flate-compressed RGB image XObject. */
+  const w = 4;
+  const h = 3;
+  const pixels = Buffer.alloc(w * h * 3);
+  for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 37) & 255;
+  const imageZ = zlib.deflateSync(pixels);
+  const content = 'q 100 0 0 75 50 600 cm /Im0 Do Q';
+  const contentBytes = Buffer.from(content, 'latin1');
+  const chunks = [
+    Buffer.from(`%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length ${contentBytes.length} >>
+stream
+`, 'latin1'),
+    contentBytes,
+    Buffer.from(`
+endstream
+endobj
+5 0 obj << /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${imageZ.length} >>
+stream
+`, 'latin1'),
+    imageZ,
+    Buffer.from(`
+endstream
+endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF
+`, 'latin1')
+  ];
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
 /* ------------------------------------------------------------------ odt */
 
 function makeOdt() {
@@ -714,6 +751,84 @@ const CASES = [
   } catch (err) {
     fail++;
     console.log('ERROR image OCR layout: ' + err.message);
+  }
+
+  /* compact output mode */
+  try {
+    const compact = convert.compactMarkdown(
+      '# Title\n\n### Page 1\n\n| Item | Qty |\n| :--- | ---: |\n| Bolt | 12 |\n\n  - nested item\n\n```\n  keep   code\n```\n',
+      'pdf'
+    );
+    if (/### Page 1/.test(compact)) throw new Error('compact mode kept the PDF page divider');
+    if (compact.indexOf('|Item|Qty|') < 0) throw new Error('compact table header not tightened:\n' + compact);
+    if (compact.indexOf('|:---|---:|') < 0) throw new Error('compact table alignment lost:\n' + compact);
+    if (compact.indexOf('|Bolt|12|') < 0) throw new Error('compact table row not tightened:\n' + compact);
+    if (compact.indexOf('  - nested item') < 0) throw new Error('compact mode broke list indentation:\n' + compact);
+    if (compact.indexOf('  keep   code') < 0) throw new Error('compact mode altered a code fence:\n' + compact);
+
+    const plain = await convert.convertFile(fileOf('report.docx', makeDocx()), {});
+    const tight = await convert.convertFile(fileOf('report.docx', makeDocx()), { compact: true });
+    if (!tight.compact) throw new Error('compact flag missing from entry');
+    if (!(tight.compactSaved > 0)) throw new Error('compact mode did not report token savings: ' + tight.compactSaved);
+    if (tight.tokens_est >= plain.tokens_est) throw new Error('compact output should use fewer estimated tokens (' + tight.tokens_est + ' vs ' + plain.tokens_est + ')');
+    if (!/^---\ncompact: true\n/.test(tight.aiMarkdown)) throw new Error('compact front-matter not minimal:\n' + tight.aiMarkdown.slice(0, 160));
+    if (/generator: doc2ai/.test(tight.aiMarkdown.split('---')[1] || '')) throw new Error('compact front-matter still has full metadata');
+    if (tight.aiMarkdown.indexOf('| Region |') >= 0) throw new Error('compact document kept padded table rows');
+    if (plain.aiMarkdown.indexOf('| Region |') < 0) throw new Error('normal mode table was unexpectedly compacted');
+    console.log('ok   compact output (saves ~' + tight.compactSaved + ' tokens on report.docx)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR compact output: ' + err.message);
+  }
+
+  /* scanned PDF image extraction + OCR fallback */
+  try {
+    const scanned = makeScannedPdf();
+    const doc = new D2A.pdf.PdfDoc(scanned);
+    doc.scan();
+    await doc.expandObjectStreams();
+    const pages = doc.pages();
+    if (pages.length !== 1) throw new Error('scanned pdf pages: ' + pages.length);
+    const images = await D2A.pdf.extractPageImages(doc, pages[0]);
+    if (images.length !== 1) throw new Error('expected 1 embedded image, got ' + images.length);
+    const img = images[0];
+    if (img.width !== 4 || img.height !== 3 || img.mime !== 'image/png') throw new Error('bad image metadata: ' + JSON.stringify({ w: img.width, h: img.height, mime: img.mime }));
+    const png = Buffer.from(img.bytes);
+    if (!png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error('extracted image is not a PNG');
+    if (png.subarray(12, 16).toString('latin1') !== 'IHDR' || png.readUInt32BE(16) !== 4 || png.readUInt32BE(20) !== 3) throw new Error('PNG header is wrong');
+    if (png.subarray(png.length - 8, png.length - 4).toString('latin1') !== 'IEND') throw new Error('PNG has no IEND chunk');
+
+    /* in Node there is no DOM, so the scanned PDF should still convert with a clear OCR warning */
+    const nodeEntry = await convert.convertFile(fileOf('scan.pdf', scanned), {});
+    if (!nodeEntry.notes.some((w) => /needs OCR|scanned/i.test(w))) throw new Error('scanned PDF warning missing: ' + JSON.stringify(nodeEntry.notes));
+
+    /* simulate a browser with OCR available: the image is passed to ocr.recognize */
+    let ocrCalled = 0;
+    let sawPng = false;
+    const realRecognize = D2A.ocr.recognize;
+    globalThis.document = {};
+    D2A.ocr.recognize = async function (bytes, name) {
+      ocrCalled++;
+      sawPng = Buffer.from(bytes).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+      return { markdown: '# Scanned Invoice\n\n| Item | Total |\n| --- | --- |\n| Widget | 10.00 |', text: 'Scanned Invoice', warnings: [] };
+    };
+    try {
+      const ocrEntry = await convert.convertFile(fileOf('scan.pdf', scanned), {});
+      if (ocrCalled !== 1 || !sawPng) throw new Error('OCR was not called with the extracted PNG');
+      if (ocrEntry.markdown.indexOf('# Scanned Invoice') < 0) throw new Error('OCR markdown missing:\n' + ocrEntry.markdown);
+      if (!ocrEntry.structure.ocr || ocrEntry.structure.pagesOcr !== 1) throw new Error('OCR metadata missing: ' + JSON.stringify(ocrEntry.structure));
+      if (!ocrEntry.notes.some((w) => /OCR/.test(w))) throw new Error('OCR warning missing: ' + JSON.stringify(ocrEntry.notes));
+      if (ocrEntry.ai_ready !== true) throw new Error('OCR output should be marked AI-ready');
+    } finally {
+      D2A.ocr.recognize = realRecognize;
+      delete globalThis.document;
+    }
+    console.log('ok   scanned PDF fallback (embedded image extracted, OCR wired)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR scanned PDF fallback: ' + err.message);
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

@@ -37,7 +37,7 @@ Then: drop files or folders → press **Convert** → copy or download the `.ai.
 | Category | Formats |
 | --- | --- |
 | Documents | `.docx` `.docm` `.dotx` (Word), `.odt` (OpenDocument), `.rtf`, `.txt`, `.md` |
-| PDF | `.pdf` — selectable text, headings, lists, multi-page |
+| PDF | `.pdf` — selectable text, headings, lists, ruled tables, multi-page with automatic OCR fallback for scanned pages |
 | Spreadsheets | `.xlsx` `.xlsm` (Excel), `.ods`, `.csv`, `.tsv` |
 | Presentations | `.pptx` `.ppsx` (PowerPoint, incl. speaker notes), `.odp` |
 | Web | `.html` `.htm` `.xhtml`, `.epub` |
@@ -104,11 +104,13 @@ The **bundle** (`bundle.ai.md`) is every converted document in one file, with a 
 
 - **Batch and folders** — drop a whole directory tree; the relative paths are kept in the output names.
 - **Nothing leaves the machine** — all parsing happens in the tab. Works offline after the page loads.
-- **No dependencies** — no npm packages, no build step, no server-side code. ~5,800 lines of vanilla JS. The optional image OCR engine is lazy-loaded from a pinned CDN build only when an image is converted.
+- **No dependencies** — no npm packages, no build step, no server-side code. ~6,100 lines of vanilla JS. The optional OCR engine is lazy-loaded from a pinned CDN build only when an image or scanned PDF page is converted.
 - **Real parsers, not text scraping** — ZIP/OOXML/ODF container reading, PDF object and object-stream parsing with `ToUnicode` CMaps, XML tree parsing.
 - **Spreadsheet fidelity** — merged cells are expanded, stacked header rows are folded into readable column names, and percent/currency/thousands/zero-padded number formats are kept. Floating-point noise is rounded, and cells whose formulas were never calculated are flagged instead of silently looking empty.
 - **Image OCR** — photos and screenshots are read with Tesseract.js and aligned text is rebuilt into Markdown tables. The engine is downloaded the first time you convert an image and then cached; recognition runs inside the tab, so the image never leaves the machine. English only.
-- **Honest output** — every document carries warnings when something was approximated (scanned PDF, embedded images, legacy formats, truncated sheets).
+- **Scanned PDF OCR fallback** — pages with no text layer have their embedded images extracted and OCR'd automatically (up to the first 25 scanned pages), with the same table reconstruction. Pages that already have a text layer are read directly without OCR.
+- **Compact output mode** — tick *Compact output* to trim formatting overhead before spending tokens: minimal YAML front-matter, tighter table pipes, and no PDF page dividers. Document text, headings, lists (including nesting) and code fences are untouched; the saved token estimate is shown in the results.
+- **Honest output** — every document carries warnings when something was approximated (OCR, embedded images, legacy formats, truncated sheets).
 - **Download options** — single file, bundle, manifest, or everything as one ZIP. Downloads go to your browser's normal Downloads folder, and same-named source files get distinct output names so one never overwrites another.
 
 ## Project layout
@@ -140,7 +142,7 @@ doc2ai/
 ## Tests
 
 ```bash
-node tests/selftest.cjs                  # 21 checks across every supported format
+node tests/selftest.cjs                  # 24 checks across every supported format
 node tests/selftest.cjs --dump           # also print every converted document
 node tests/selftest.cjs --write-samples  # regenerate samples/
 ```
@@ -157,7 +159,7 @@ The suite builds real OOXML/ODF/PDF files in memory (including a deflate-compres
 
 ## Limitations
 
-- **OCR is English-only.** Image OCR downloads the engine on first use and works best on sharp, high-contrast text; handwriting and non-Latin scripts are not supported. Scanned PDFs are not OCR'd — convert their page images instead.
+- **OCR is English-only.** Image OCR downloads the engine on first use and works best on sharp, high-contrast text; handwriting and non-Latin scripts are not supported. Scanned PDFs are OCR'd from their embedded page images (JPEG, Flate/raw bitmaps, indexed palettes); fax/JPEG2000-only scans are skipped, and only the first 25 scanned pages are processed.
 - **Images inside documents** are marked with `[image]` but not described.
 - **PDF layout** is reconstructed from text positions; complex multi-column or magazine layouts may read out of order.
 - **Legacy `.doc/.xls/.ppt`** use a best-effort text recovery — re-save as the modern format for a faithful conversion.

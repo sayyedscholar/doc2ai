@@ -71,9 +71,84 @@
     return '';
   }
 
+  /* ---------------- compact mode ---------------- */
+
+  /* Remove decorative Markdown overhead without touching the document text:
+     padded table pipes, page-number dividers and repeated inline spaces. Fenced
+     code blocks are left exactly as they are. */
+  function compactTableLine(line) {
+    var cells = [];
+    var cur = '';
+    var trimmed = line.trim();
+    for (var i = 0; i < trimmed.length; i++) {
+      var ch = trimmed[i];
+      if (ch === '\\' && i + 1 < trimmed.length) {
+        cur += ch + trimmed[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === '|') {
+        cells.push(cur);
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    cells.push(cur);
+    if (cells.length && cells[0].trim() === '') cells.shift();
+    if (cells.length && cells[cells.length - 1].trim() === '') cells.pop();
+    if (cells.length < 2) return line;
+    var out = cells.map(function (cell) {
+      var c = cell.trim().replace(/\s+/g, ' ');
+      if (/^:?-{3,}:?$/.test(c)) {
+        var left = c.charAt(0) === ':' ? ':' : '';
+        var right = c.charAt(c.length - 1) === ':' ? ':' : '';
+        return left + '---' + right;
+      }
+      return c;
+    });
+    return '|' + out.join('|') + '|';
+  }
+
+  function compactMarkdown(markdown, format) {
+    var lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var fence = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/[ \t]+$/, '');
+      if (/^\s*(```|~~~)/.test(line)) {
+        fence = !fence;
+        out.push(line);
+        continue;
+      }
+      if (!fence) {
+        if (format === 'pdf' && /^### Page \d+\s*$/.test(line)) continue;
+        if (/^\|.*\|$/.test(line.trim())) {
+          out.push(compactTableLine(line));
+          continue;
+        }
+        var indent = (line.match(/^[ \t]*/) || [''])[0];
+        line = indent + line.slice(indent.length).replace(/[ \t]+/g, ' ');
+      }
+      out.push(line);
+    }
+    return U.collapseBlankLines(out.join('\n')).trim();
+  }
+
   /* ---------------- helpers ---------------- */
 
   function frontMatter(entry) {
+    if (entry.compact) {
+      var cfm = {
+        compact: true,
+        source: entry.source,
+        format: entry.format,
+        title: entry.title || undefined,
+        words: entry.words,
+        tokens_est: entry.tokens_est
+      };
+      return '---\n' + U.yamlBlock(cfm) + '\n---\n';
+    }
     var fm = {
       ai_ready: entry.ai_ready !== false,
       generator: 'doc2ai',
@@ -231,15 +306,20 @@
     }
 
     warnings = warnings.concat(result.warnings || []);
+    var fmt = result.kind || kind;
     var body = U.collapseBlankLines(result.markdown || '');
+    var compact = !!opts.compact;
+    var beforeTokens = compact ? U.estimateTokens(body) : 0;
+    if (compact) body = compactMarkdown(body, fmt);
+    var compactSaved = compact ? Math.max(0, beforeTokens - U.estimateTokens(body)) : 0;
     var title = (result.title || '').trim();
 
     var entry = {
       id: 'doc_' + Math.random().toString(36).slice(2, 10),
       source: path,
       output: outputPath(path),
-      format: result.kind || kind,
-      formatLabel: LABELS[result.kind || kind] || (result.kind || kind),
+      format: fmt,
+      formatLabel: LABELS[fmt] || fmt,
       title: title || U.stripExt(name),
       converted: U.isoNow(),
       bytes: bytes.length,
@@ -249,6 +329,8 @@
       notes: warnings,
       markdown: body,
       ai_ready: result.ai_ready !== false,
+      compact: compact || undefined,
+      compactSaved: compact ? compactSaved : undefined,
       ms: Date.now() - started
     };
     entry.aiMarkdown = frontMatter(entry) + '\n' + (bodyStartsWithTitle(body, title) ? '' : title ? '# ' + title + '\n\n' : '') + body + '\n';
@@ -529,6 +611,7 @@
     buildManifest: buildManifest,
     buildBundle: buildBundle,
     buildOutputZip: buildOutputZip,
+    compactMarkdown: compactMarkdown,
     labels: LABELS,
     extensions: EXT
   };
