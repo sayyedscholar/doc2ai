@@ -384,24 +384,100 @@ trailer << /Size 6 /Root 1 0 R >>
 
 /* ------------------------------------------------------- scanned image pdf */
 
-function makeScannedPdf() {
-  /* A page with no text layer: one Flate-compressed RGB image XObject. */
+function makeScannedPdf(pageCount) {
+  /* Pages with no text layer: one Flate-compressed RGB image XObject shared
+     by every page. */
+  const count = pageCount || 1;
   const w = 4;
   const h = 3;
   const pixels = Buffer.alloc(w * h * 3);
   for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 37) & 255;
   const imageZ = zlib.deflateSync(pixels);
-  const content = 'q 100 0 0 75 50 600 cm /Im0 Do Q';
-  const contentBytes = Buffer.from(content, 'latin1');
+  const contentBytes = Buffer.from('q 100 0 0 75 50 600 cm /Im0 Do Q', 'latin1');
+  const imageObj = 3 + count * 2;
+  const kids = [];
+  for (let i = 0; i < count; i++) kids.push((3 + i) + ' 0 R');
+  const parts = [
+    Buffer.from(`%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [${kids.join(' ')}] /Count ${count} >> endobj
+`, 'latin1')
+  ];
+  for (let i = 0; i < count; i++) {
+    const pageObj = 3 + i;
+    const contentObj = 3 + count + i;
+    parts.push(Buffer.from(`${pageObj} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 ${imageObj} 0 R >> >> /Contents ${contentObj} 0 R >> endobj
+${contentObj} 0 obj << /Length ${contentBytes.length} >>
+stream
+`, 'latin1'));
+    parts.push(contentBytes);
+    parts.push(Buffer.from(`
+endstream
+endobj
+`, 'latin1'));
+  }
+  parts.push(Buffer.from(`${imageObj} 0 obj << /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${imageZ.length} >>
+stream
+`, 'latin1'));
+  parts.push(imageZ);
+  parts.push(Buffer.from(`
+endstream
+endobj
+trailer << /Size ${imageObj + 1} /Root 1 0 R >>
+%%EOF
+`, 'latin1'));
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+/* A scanned page whose image is Group 3 1-D CCITT fax encoded. */
+function makeCcittPdf() {
+  /* 8x3 1-bit image: row1 BBWWWWWW, row2 WWWWWWWW, row3 WWWWBBBB. */
+  const bits = '00110101' + '11' + '1110' + '10011' + '1011' + '011';
+  const padded = bits.padEnd(32, '0');
+  const fax = Buffer.alloc(4);
+  for (let i = 0; i < 4; i++) fax[i] = parseInt(padded.slice(i * 8, i * 8 + 8), 2);
+  const content = Buffer.from('q 100 0 0 75 50 600 cm /Im0 Do Q', 'latin1');
   const chunks = [
     Buffer.from(`%PDF-1.4
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >> endobj
-4 0 obj << /Length ${contentBytes.length} >>
+4 0 obj << /Length ${content.length} >>
 stream
 `, 'latin1'),
-    contentBytes,
+    content,
+    Buffer.from(`
+endstream
+endobj
+5 0 obj << /Type /XObject /Subtype /Image /Width 8 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /K 0 /Columns 8 /Rows 3 >> /Length ${fax.length} >>
+stream
+`, 'latin1'),
+    fax,
+    Buffer.from(`
+endstream
+endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF
+`, 'latin1')
+  ];
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+/* A text page that also contains an embedded image. */
+function makeMixedPdf() {
+  const w = 4, h = 3;
+  const pixels = Buffer.alloc(w * h * 3, 180);
+  const imageZ = zlib.deflateSync(pixels);
+  const content = Buffer.from('BT /F1 12 Tf 72 720 Td (This page has selectable text and an image.) Tj ET\nq 100 0 0 75 50 600 cm /Im0 Do Q', 'latin1');
+  const chunks = [
+    Buffer.from(`%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >> endobj
+4 0 obj << /Length ${content.length} >>
+stream
+`, 'latin1'),
+    content,
     Buffer.from(`
 endstream
 endobj
@@ -412,11 +488,57 @@ stream
     Buffer.from(`
 endstream
 endobj
-trailer << /Size 6 /Root 1 0 R >>
+6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+trailer << /Size 7 /Root 1 0 R >>
 %%EOF
 `, 'latin1')
   ];
   return new Uint8Array(Buffer.concat(chunks));
+}
+
+function makeDocxWithImage() {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const doc = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="${W}"><w:body>
+  <w:p><w:r><w:t>Report with a chart image.</w:t></w:r></w:p>
+  <w:p><w:r><w:drawing><wp:inline/></w:drawing></w:r></w:p>
+</w:body></w:document>`;
+  const ct = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`;
+  return zip.writeZip([
+    { name: '[Content_Types].xml', data: ct },
+    { name: 'word/document.xml', data: doc },
+    { name: 'word/media/chart.png', data: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]) }
+  ]);
+}
+
+function makeLargeXlsx(rowCount, colCount) {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const wb = `<?xml version="1.0"?><workbook xmlns="${NS}" xmlns:r="${R}"><sheets><sheet name="Big" sheetId="1" r:id="rId1"/></sheets></workbook>`;
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`;
+  let colLetter = (n) => {
+    let s = '';
+    n++;
+    while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  };
+  let rows = '';
+  for (let r = 1; r <= rowCount; r++) {
+    rows += `<row r="${r}">`;
+    for (let c = 1; c <= colCount; c++) {
+      rows += `<c r="${colLetter(c - 1)}${r}" t="inlineStr"><is><t>R${r}C${c}</t></is></c>`;
+    }
+    rows += '</row>';
+  }
+  const sheet = `<?xml version="1.0"?><worksheet xmlns="${NS}"><sheetData>${rows}</sheetData></worksheet>`;
+  const ct = `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>`;
+  return zip.writeZip([
+    { name: '[Content_Types].xml', data: ct },
+    { name: 'xl/workbook.xml', data: wb },
+    { name: 'xl/_rels/workbook.xml.rels', data: rels },
+    { name: 'xl/worksheets/sheet1.xml', data: sheet }
+  ]);
 }
 
 /* ------------------------------------------------------------------ odt */
@@ -806,19 +928,29 @@ const CASES = [
     /* simulate a browser with OCR available: the image is passed to ocr.recognize */
     let ocrCalled = 0;
     let sawPng = false;
+    let sawLang = '';
     const realRecognize = D2A.ocr.recognize;
     globalThis.document = {};
-    D2A.ocr.recognize = async function (bytes, name) {
+    D2A.ocr.recognize = async function (bytes, name, opts) {
       ocrCalled++;
       sawPng = Buffer.from(bytes).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-      return { markdown: '# Scanned Invoice\n\n| Item | Total |\n| --- | --- |\n| Widget | 10.00 |', text: 'Scanned Invoice', warnings: [] };
+      sawLang = opts && opts.lang;
+      return {
+        markdown: '# Scanned Invoice\n\n| Item | Total |\n| --- | --- |\n| Widget | 10.00 |',
+        text: 'Scanned Invoice',
+        language: sawLang,
+        warnings: []
+      };
     };
     try {
-      const ocrEntry = await convert.convertFile(fileOf('scan.pdf', scanned), {});
+      const ocrEntry = await convert.convertFile(fileOf('scan.pdf', scanned), { ocrLang: 'urd' });
       if (ocrCalled !== 1 || !sawPng) throw new Error('OCR was not called with the extracted PNG');
+      if (sawLang !== 'urd') throw new Error('OCR language was not passed to the engine: ' + sawLang);
       if (ocrEntry.markdown.indexOf('# Scanned Invoice') < 0) throw new Error('OCR markdown missing:\n' + ocrEntry.markdown);
       if (!ocrEntry.structure.ocr || ocrEntry.structure.pagesOcr !== 1) throw new Error('OCR metadata missing: ' + JSON.stringify(ocrEntry.structure));
+      if (ocrEntry.structure.ocrLanguage !== 'urd') throw new Error('OCR language metadata missing: ' + JSON.stringify(ocrEntry.structure));
       if (!ocrEntry.notes.some((w) => /OCR/.test(w))) throw new Error('OCR warning missing: ' + JSON.stringify(ocrEntry.notes));
+      if (!ocrEntry.notes.some((w) => /Urdu/.test(w))) throw new Error('OCR warning did not name the selected language: ' + JSON.stringify(ocrEntry.notes));
       if (ocrEntry.ai_ready !== true) throw new Error('OCR output should be marked AI-ready');
     } finally {
       D2A.ocr.recognize = realRecognize;
@@ -829,6 +961,219 @@ const CASES = [
   } catch (err) {
     fail++;
     console.log('ERROR scanned PDF fallback: ' + err.message);
+  }
+
+  /* OCR language selection */
+  try {
+    const ocr = D2A.ocr;
+    if (ocr.normalizeLang('ara') !== 'ara') throw new Error('Arabic language code was rejected');
+    if (ocr.normalizeLang('ara+eng') !== 'ara+eng') throw new Error('multi-language code was rejected');
+    if (ocr.normalizeLang('bad code!') !== 'eng') throw new Error('invalid language did not fall back to English');
+    if (ocr.languageName('ara') !== 'Arabic') throw new Error('Arabic label missing: ' + ocr.languageName('ara'));
+    if (ocr.languageName('chi_sim') !== 'Chinese (Simplified)') throw new Error('Chinese label missing');
+    if (!ocr.languages.some((l) => l.code === 'urd') || !ocr.languages.some((l) => l.code === 'jpn')) {
+      throw new Error('language list is missing scripts');
+    }
+
+    const real = ocr.recognize;
+    let gotLang = '';
+    ocr.recognize = async function (bytes, name, opts) {
+      gotLang = opts && (opts.lang || opts.ocrLang);
+      return { markdown: 'مرحبا بالعالم', text: 'مرحبا بالعالم', language: gotLang, warnings: [], confidence: 91 };
+    };
+    try {
+      const entry = await convert.convertFile(fileOf('note.png', new Uint8Array([137, 80, 78, 71])), { ocrLang: 'ara' });
+      if (gotLang !== 'ara') throw new Error('image OCR language was not passed through: ' + gotLang);
+      if (entry.structure.ocrLanguage !== 'ara') throw new Error('image OCR language metadata wrong: ' + JSON.stringify(entry.structure));
+      if (entry.markdown.indexOf('مرحبا') < 0) throw new Error('non-Latin OCR text was lost');
+    } finally {
+      ocr.recognize = real;
+    }
+    console.log('ok   OCR language selection (Arabic, Urdu, Chinese, multi-language codes)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR OCR language selection: ' + err.message);
+  }
+
+  /* every scanned page is OCR'd (no 25-page cap by default) */
+  try {
+    const real = D2A.ocr.recognize;
+    globalThis.document = {};
+    let calls = 0;
+    D2A.ocr.recognize = async function () {
+      calls++;
+      return { markdown: 'Scanned page body text', text: 'Scanned page body text', warnings: [] };
+    };
+    try {
+      const many = makeScannedPdf(27);
+      const entry = await convert.convertFile(fileOf('long-scan.pdf', many), {});
+      if (calls !== 27) throw new Error('expected all 27 scanned pages to be OCR\'d, got ' + calls);
+      if (entry.structure.pagesOcr !== 27) throw new Error('pagesOcr wrong: ' + entry.structure.pagesOcr);
+      if (entry.notes.some((w) => /limited to the first/.test(w))) throw new Error('unexpected OCR page-limit warning');
+      if (entry.markdown.indexOf('### Page 27') < 0) throw new Error('last scanned page is missing from output');
+    } finally {
+      D2A.ocr.recognize = real;
+      delete globalThis.document;
+    }
+    console.log('ok   scanned PDF OCR covers all 27 pages (default cap removed)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR scanned PDF OCR page cap: ' + err.message);
+  }
+
+  /* OCR of images embedded in DOCX and mixed text+image PDF pages */
+  try {
+    const real = D2A.ocr.recognize;
+    globalThis.document = {};
+    let seen = [];
+    D2A.ocr.recognize = async function (bytes, name, opts) {
+      seen.push(name);
+      return { markdown: 'Chart shows **42** sales.', text: 'Chart shows 42 sales.', language: opts && (opts.lang || opts.ocrLang), warnings: [] };
+    };
+    try {
+      const docxEntry = await convert.convertFile(fileOf('chart.docx', makeDocxWithImage()), { ocrImages: true, ocrLang: 'ara' });
+      if (docxEntry.structure.imagesOcr !== 1) throw new Error('DOCX image OCR metadata missing: ' + JSON.stringify(docxEntry.structure));
+      if (docxEntry.structure.ocrLanguage !== 'ara') throw new Error('DOCX OCR language metadata wrong: ' + JSON.stringify(docxEntry.structure));
+      if (docxEntry.markdown.indexOf('## Embedded images (OCR)') < 0) throw new Error('DOCX embedded image section missing:\n' + docxEntry.markdown);
+      if (docxEntry.markdown.indexOf('Chart shows **42** sales.') < 0) throw new Error('DOCX OCR text missing');
+      if (!seen.length || seen[0] !== 'chart.png') throw new Error('DOCX media image was not passed to OCR: ' + JSON.stringify(seen));
+      if (docxEntry.notes.some((w) => /not transcribed/.test(w))) throw new Error('DOCX still warns that images were not transcribed');
+
+      seen = [];
+      const mixed = makeMixedPdf();
+      const pdfNo = await convert.convertFile(fileOf('mixed.pdf', mixed), {});
+      if (seen.length !== 0) throw new Error('mixed PDF ran image OCR without opt-in');
+      if (pdfNo.markdown.indexOf('Chart shows') >= 0) throw new Error('mixed PDF included OCR text without opt-in');
+
+      const pdfEntry = await convert.convertFile(fileOf('mixed.pdf', mixed), { ocrImages: true });
+      if (seen.length !== 1) throw new Error('mixed PDF did not OCR its embedded image: ' + seen.length);
+      if (pdfEntry.markdown.indexOf('This page has selectable text') < 0) throw new Error('mixed PDF lost its text layer');
+      if (pdfEntry.markdown.indexOf('Embedded image OCR') < 0 || pdfEntry.markdown.indexOf('Chart shows **42** sales.') < 0) {
+        throw new Error('mixed PDF OCR text missing:\n' + pdfEntry.markdown);
+      }
+      if (pdfEntry.structure.imagesOcr !== 1) throw new Error('mixed PDF imagesOcr metadata missing: ' + JSON.stringify(pdfEntry.structure));
+      if (!pdfEntry.notes.some((w) => /embedded image/.test(w))) throw new Error('mixed PDF OCR warning missing');
+    } finally {
+      D2A.ocr.recognize = real;
+      delete globalThis.document;
+    }
+    console.log('ok   embedded image OCR (DOCX media + mixed text/image PDF page)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR embedded image OCR: ' + err.message);
+  }
+
+  /* CCITT fax (Group 3 / Group 4) embedded images */
+  try {
+    const bits = '00110101' + '11' + '1110' + '10011' + '1011' + '011';
+    const padded = bits.padEnd(32, '0');
+    const g3 = Buffer.alloc(4);
+    for (let i = 0; i < 4; i++) g3[i] = parseInt(padded.slice(i * 8, i * 8 + 8), 2);
+    const decoded = D2A.pdf.decodeCcittFax(g3, { width: 8, height: 3, k: 0 });
+    const got = Buffer.from(decoded);
+    if (got[0] !== 0x3f || got[1] !== 0xff || got[2] !== 0xf0) {
+      throw new Error('CCITT Group 3 decode mismatch: ' + got.toString('hex'));
+    }
+    /* Group 4: row 1 white, row 2 black 4 + white 4. */
+    const g4bits = '1' + '001' + '00110101' + '011' + '1';
+    const g4 = Buffer.from([parseInt(g4bits.slice(0, 8), 2), parseInt(g4bits.slice(8, 16), 2)]);
+    const decoded4 = Buffer.from(D2A.pdf.decodeCcittFax(g4, { width: 8, height: 2, k: -1 }));
+    if (decoded4[0] !== 0xff || decoded4[1] !== 0x0f) {
+      throw new Error('CCITT Group 4 decode mismatch: ' + decoded4.toString('hex'));
+    }
+
+    const faxPdf = makeCcittPdf();
+    const doc = new D2A.pdf.PdfDoc(faxPdf);
+    doc.scan();
+    await doc.expandObjectStreams();
+    const images = await D2A.pdf.extractPageImages(doc, doc.pages()[0]);
+    if (images.length !== 1) throw new Error('CCITT image was not extracted');
+    if (images[0].width !== 8 || images[0].height !== 3 || images[0].mime !== 'image/png') {
+      throw new Error('bad CCITT PNG metadata: ' + JSON.stringify({ w: images[0].width, h: images[0].height }));
+    }
+    const pngBuf = Buffer.from(images[0].bytes);
+    let off = 8;
+    let idat = null;
+    while (off < pngBuf.length) {
+      const len = pngBuf.readUInt32BE(off);
+      const type = pngBuf.subarray(off + 4, off + 8).toString('latin1');
+      if (type === 'IDAT') idat = pngBuf.subarray(off + 8, off + 8 + len);
+      off += 12 + len;
+    }
+    if (!idat) throw new Error('CCITT PNG has no IDAT');
+    const raw = zlib.inflateSync(idat);
+    const rowLen = 1 + 8 * 3;
+    /* Row 1: 2 black then 6 white pixels. */
+    if (raw[1] !== 0 || raw[2] !== 0 || raw[3] !== 0) throw new Error('CCITT row 1 did not start black');
+    if (raw[4] !== 0 || raw[5] !== 0 || raw[6] !== 0) throw new Error('CCITT row 1 second pixel was not black');
+    if (raw[7] !== 255 || raw[8] !== 255 || raw[9] !== 255) throw new Error('CCITT row 1 did not turn white');
+    /* Row 3: 4 white then 4 black. */
+    if (raw[rowLen * 2 + 1] !== 255) throw new Error('CCITT row 3 did not start white');
+    if (raw[rowLen * 2 + 1 + 4 * 3] !== 0) throw new Error('CCITT row 3 did not end black');
+    console.log('ok   CCITT fax scan decoding (Group 3 + Group 4 -> PNG)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR CCITT fax decoding: ' + err.message);
+  }
+
+  /* multi-column PDF reading order */
+  try {
+    const L = (text, x, y, end, size) => ({ text, x, y, end, size: size || 12, cells: [{ x, end, text }] });
+    const lines = [
+      L('Magazine Title That Spans The Page', 50, 750, 550, 24),
+      L('Left one starts this article here', 50, 700, 250),
+      L('Right one starts another story here', 320, 700, 540),
+      L('Left two continues the article text', 50, 684, 250),
+      L('Right two continues the other story', 320, 684, 540),
+      L('Left three ends the left column now', 50, 668, 250),
+      L('Right three ends the right column now', 320, 668, 540),
+      L('Left four wraps up left side words', 50, 652, 250),
+      L('Right four wraps up right side words', 320, 652, 540)
+    ];
+    lines.rules = [];
+    const md = D2A.pdf.linesToMarkdown(lines);
+    const leftPos = md.indexOf('Left four');
+    const rightPos = md.indexOf('Right one');
+    if (leftPos < 0 || rightPos < 0) throw new Error('column text missing:\n' + md);
+    if (leftPos > rightPos) throw new Error('right column was interleaved before left column finished:\n' + md);
+    if (md.indexOf('|') >= 0) throw new Error('two-column prose was turned into a table:\n' + md);
+    if (md.indexOf('# Magazine Title') !== 0) throw new Error('spanning title was not kept first:\n' + md);
+    console.log('ok   multi-column PDF reading order (left column finished first)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR multi-column PDF reading order: ' + err.message);
+  }
+
+  /* worksheet row/column limits removed by default, still configurable */
+  try {
+    const wide = await convert.convertFile(fileOf('wide.xlsx', makeLargeXlsx(2, 85)), {});
+    if (wide.structure.truncated) throw new Error('default conversion still truncated columns');
+    if (wide.markdown.indexOf('R1C85') < 0) throw new Error('85th column is missing by default');
+    if (/Truncated:/.test(wide.markdown)) throw new Error('unexpected truncation note on full sheet');
+
+    const tall = await convert.convertFile(fileOf('tall.xlsx', makeLargeXlsx(3005, 1)), {});
+    if (tall.structure.truncated) throw new Error('default conversion still truncated rows');
+    if (tall.structure.rows !== 3005) throw new Error('expected 3005 rows, got ' + tall.structure.rows);
+    if (tall.markdown.indexOf('R3005C1') < 0) throw new Error('row 3005 is missing by default');
+
+    const cappedCols = await convert.convertFile(fileOf('wide.xlsx', makeLargeXlsx(2, 85)), { maxCols: 10 });
+    if (!cappedCols.structure.truncated) throw new Error('explicit maxCols did not truncate');
+    if (cappedCols.markdown.indexOf('R1C11') >= 0) throw new Error('explicit column cap was ignored');
+    if (!/Truncated:.*10 columns/.test(cappedCols.markdown)) throw new Error('truncation note missing');
+
+    const cappedRows = await convert.convertFile(fileOf('rows.xlsx', makeLargeXlsx(10, 1)), { maxRows: 5 });
+    if (!cappedRows.structure.truncated) throw new Error('explicit maxRows did not truncate');
+    if (cappedRows.markdown.indexOf('R10C1') >= 0) throw new Error('explicit row cap was ignored');
+    console.log('ok   large worksheets are not truncated by default (3005 rows, 85 columns)');
+    pass++;
+  } catch (err) {
+    fail++;
+    console.log('ERROR large worksheet limits: ' + err.message);
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed');

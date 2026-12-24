@@ -1,7 +1,7 @@
-/* Image OCR. Tesseract.js is loaded lazily from a pinned CDN build the first
-   time an image is converted, so text-only conversions stay dependency-free
-   and offline. The image itself never leaves the tab: only the engine and the
-   English language data are downloaded. */
+/* Image and scanned-PDF OCR. Tesseract.js is loaded lazily from a pinned CDN
+   build the first time an image is converted, so text-only conversions stay
+   dependency-free and offline. The image itself never leaves the tab: only
+   the engine and the selected language data are downloaded. */
 (function (global) {
   'use strict';
 
@@ -10,15 +10,62 @@
   var CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@' + VERSION + '/dist/tesseract.min.js';
   var LANGUAGE = 'eng';
 
+  var LANGUAGES = [
+    { code: 'eng', label: 'English' },
+    { code: 'ara', label: 'Arabic' },
+    { code: 'urd', label: 'Urdu' },
+    { code: 'hin', label: 'Hindi' },
+    { code: 'ben', label: 'Bengali' },
+    { code: 'fas', label: 'Persian' },
+    { code: 'chi_sim', label: 'Chinese (Simplified)' },
+    { code: 'chi_tra', label: 'Chinese (Traditional)' },
+    { code: 'jpn', label: 'Japanese' },
+    { code: 'kor', label: 'Korean' },
+    { code: 'rus', label: 'Russian' },
+    { code: 'ukr', label: 'Ukrainian' },
+    { code: 'ell', label: 'Greek' },
+    { code: 'heb', label: 'Hebrew' },
+    { code: 'tur', label: 'Turkish' },
+    { code: 'spa', label: 'Spanish' },
+    { code: 'fra', label: 'French' },
+    { code: 'deu', label: 'German' },
+    { code: 'por', label: 'Portuguese' },
+    { code: 'ita', label: 'Italian' },
+    { code: 'nld', label: 'Dutch' },
+    { code: 'pol', label: 'Polish' },
+    { code: 'ind', label: 'Indonesian' },
+    { code: 'vie', label: 'Vietnamese' },
+    { code: 'tha', label: 'Thai' },
+    { code: 'swa', label: 'Swahili' }
+  ];
+
+  function languageName(code) {
+    var codes = String(code || LANGUAGE).split('+');
+    var labels = [];
+    for (var i = 0; i < codes.length; i++) {
+      for (var j = 0; j < LANGUAGES.length; j++) {
+        if (LANGUAGES[j].code === codes[i]) { labels.push(LANGUAGES[j].label); break; }
+      }
+    }
+    return labels.length ? labels.join(' + ') : String(code || LANGUAGE);
+  }
+
+  function normalizeLang(lang) {
+    var code = String(lang || LANGUAGE).trim().toLowerCase();
+    return /^[a-z0-9_]+(\+[a-z0-9_]+)*$/.test(code) ? code : LANGUAGE;
+  }
+
   var MIME = {
     jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
     webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
-    ico: 'image/x-icon', avif: 'image/avif', heic: 'image/heic', heif: 'image/heic'
+    ico: 'image/x-icon', avif: 'image/avif', heic: 'image/heic', heif: 'image/heic',
+    jp2: 'image/jp2', j2k: 'image/jp2', jpx: 'image/jp2'
   };
 
   var loaderPromise = null;
   var workerPromise = null;
   var worker = null;
+  var workerLang = '';
   var idleTimer = null;
   var progressSink = null;
 
@@ -74,20 +121,38 @@
     });
   }
 
-  function getWorker() {
+  function stopWorker() {
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
     }
-    if (worker) return Promise.resolve(worker);
-    if (workerPromise) return workerPromise;
+    var old = worker;
+    worker = null;
+    workerPromise = null;
+    workerLang = '';
+    if (old) {
+      try { old.terminate(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function getWorker(lang) {
+    lang = normalizeLang(lang);
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (worker && workerLang === lang) return Promise.resolve(worker);
+    if (workerPromise && workerLang === lang) return workerPromise;
+    if (worker || workerPromise) stopWorker();
+    workerLang = lang;
     workerPromise = loadEngine().then(function (T) {
-      return T.createWorker(LANGUAGE, 1, { logger: report });
+      return T.createWorker(lang, 1, { logger: report });
     }).then(function (created) {
       worker = created;
       return created;
     }).catch(function (err) {
       workerPromise = null;
+      workerLang = '';
       throw err;
     });
     return workerPromise;
@@ -98,13 +163,7 @@
   function scheduleIdleStop() {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(function () {
-      idleTimer = null;
-      var old = worker;
-      worker = null;
-      workerPromise = null;
-      if (old) {
-        try { old.terminate(); } catch (e) { /* ignore */ }
-      }
+      stopWorker();
     }, 60000);
   }
 
@@ -519,6 +578,7 @@
 
   async function recognize(bytes, name, opts) {
     opts = opts || {};
+    var lang = normalizeLang(opts.lang || opts.ocrLang || LANGUAGE);
     progressSink = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     var bitmap = null;
     var canvas = null;
@@ -528,7 +588,7 @@
       if (bitmap.close) bitmap.close();
       bitmap = null;
 
-      var active = await getWorker();
+      var active = await getWorker(lang);
       await active.setParameters({ tessedit_pageseg_mode: '6' });
       var result = await active.recognize(canvas, {}, { text: true, tsv: true });
       var data = result.data || {};
@@ -538,15 +598,15 @@
       var warnings = [];
 
       if (hasText) {
-        warnings.push('Text was extracted from the image with OCR (English). Recognition is approximate — verify numbers, names and symbols.');
+        warnings.push('Text was extracted from the image with OCR (' + languageName(lang) + '). Recognition is approximate — verify numbers, names and symbols.');
         if (confidence && confidence < 75) {
-          warnings.push('Low OCR confidence (' + Math.round(confidence) + '%). The image may be blurry, low-resolution or use a non-Latin script.');
+          warnings.push('Low OCR confidence (' + Math.round(confidence) + '%). The image may be blurry, low-resolution or use a script not covered by the selected OCR language.');
         }
         if (built.table) {
           warnings.push('The table layout was reconstructed from OCR word positions; empty cells and blank columns may be missing.');
         }
       } else {
-        warnings.push('OCR found no readable text. The image may be blank, blurry or use a script other than English.');
+        warnings.push('OCR found no readable text. The image may be blank, blurry or use a script other than the selected OCR language (' + languageName(lang) + ').');
       }
 
       return {
@@ -555,6 +615,7 @@
         table: !!built.table,
         confidence: confidence,
         words: built.words,
+        language: lang,
         warnings: warnings
       };
     } finally {
@@ -568,10 +629,83 @@
     }
   }
 
+  var IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i;
+
+  /* OCR every embedded image under a ZIP prefix (for example word/media/ or
+     ppt/media/) and return the recognized Markdown for each. Runs only when
+     the caller explicitly enables it and a DOM is available. */
+  async function describeZipImages(zip, prefix, opts) {
+    opts = opts || {};
+    if (opts.ocrImages !== true) return [];
+    if (typeof document === 'undefined') return [];
+    var entries = zip.entries.filter(function (e) {
+      return !e.dir && prefix.test(e.name) && IMAGE_EXT_RE.test(e.name);
+    }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var limit = Math.min(entries.length, opts.maxImages || 60);
+    var out = [];
+    for (var i = 0; i < limit; i++) {
+      var entry = entries[i];
+      var label = entry.name.split('/').pop();
+      if (typeof opts.onProgress === 'function') {
+        opts.onProgress({ status: 'OCR embedded image ' + (i + 1) + '/' + limit + ': ' + label, progress: 0 });
+      }
+      try {
+        var bytes = await entry.bytes();
+        var engine = (D2A.ocr && typeof D2A.ocr.recognize === 'function') ? D2A.ocr.recognize : recognize;
+        var res = await engine(bytes, label, {
+          lang: opts.ocrLang || opts.lang || LANGUAGE,
+          onProgress: (function (n, total, lbl) {
+            return function (p) {
+              if (typeof opts.onProgress === 'function' && p) {
+                opts.onProgress({ status: 'OCR embedded image ' + n + '/' + total + ': ' + lbl + ' — ' + p.status, progress: p.progress });
+              }
+            };
+          })(i + 1, limit, label)
+        });
+        out.push({
+          name: entry.name,
+          markdown: res.markdown || res.text || '',
+          text: res.text || '',
+          confidence: res.confidence,
+          warnings: res.warnings || []
+        });
+      } catch (err) {
+        out.push({
+          name: entry.name,
+          markdown: '',
+          text: '',
+          error: err && err.message ? err.message : String(err)
+        });
+      }
+    }
+    return out;
+  }
+
+  function formatImageOcr(results) {
+    if (!results || !results.length) return '';
+    var lines = ['## Embedded images (OCR)'];
+    results.forEach(function (r, idx) {
+      lines.push('### Image ' + (idx + 1) + ': ' + r.name);
+      if (r.markdown && String(r.markdown).trim()) {
+        lines.push(String(r.markdown).trim());
+      } else if (r.error) {
+        lines.push('_OCR failed: ' + r.error + '_');
+      } else {
+        lines.push('_(No readable text was found in this image.)_');
+      }
+    });
+    return lines.join('\n\n');
+  }
+
   D2A.ocr = {
     version: VERSION,
     language: LANGUAGE,
+    languages: LANGUAGES,
+    languageName: languageName,
+    normalizeLang: normalizeLang,
     recognize: recognize,
+    describeZipImages: describeZipImages,
+    formatImageOcr: formatImageOcr,
     parseTsv: parseTsv,
     buildMarkdown: buildMarkdown,
     normalizeText: normalizeText

@@ -632,6 +632,299 @@
     return { bytes: encodePng(width, height, rgb, 2), width: width, height: height, mime: 'image/png', name: 'image.png' };
   }
 
+  /* ---------------- CCITT fax (Group 3 / Group 4) decoder ---------------- */
+
+  /* Code tables from ITU-T T.6 (Tables 1, 2 and 3). Each entry is
+     [value, bit pattern]. */
+  var CCITT_MODE_CODES = [
+    [0, '0001'], [1, '001'], [2, '1'], [3, '011'], [4, '000011'],
+    [5, '0000011'], [6, '010'], [7, '000010'], [8, '0000010'], [9, '0000001']
+  ];
+  var CCITT_WHITE_CODES = [
+    [0x0000, '00110101'], [0x0001, '000111'], [0x0002, '0111'], [0x0003, '1000'],
+    [0x0004, '1011'], [0x0005, '1100'], [0x0006, '1110'], [0x0007, '1111'],
+    [0x0008, '10011'], [0x0009, '10100'], [0x000A, '00111'], [0x000B, '01000'],
+    [0x000C, '001000'], [0x000D, '000011'], [0x000E, '110100'], [0x000F, '110101'],
+    [0x0010, '101010'], [0x0011, '101011'], [0x0012, '0100111'], [0x0013, '0001100'],
+    [0x0014, '0001000'], [0x0015, '0010111'], [0x0016, '0000011'], [0x0017, '0000100'],
+    [0x0018, '0101000'], [0x0019, '0101011'], [0x001A, '0010011'], [0x001B, '0100100'],
+    [0x001C, '0011000'], [0x001D, '00000010'], [0x001E, '00000011'], [0x001F, '00011010'],
+    [0x0020, '00011011'], [0x0021, '00010010'], [0x0022, '00010011'], [0x0023, '00010100'],
+    [0x0024, '00010101'], [0x0025, '00010110'], [0x0026, '00010111'], [0x0027, '00101000'],
+    [0x0028, '00101001'], [0x0029, '00101010'], [0x002A, '00101011'], [0x002B, '00101100'],
+    [0x002C, '00101101'], [0x002D, '00000100'], [0x002E, '00000101'], [0x002F, '00001010'],
+    [0x0030, '00001011'], [0x0031, '01010010'], [0x0032, '01010011'], [0x0033, '01010100'],
+    [0x0034, '01010101'], [0x0035, '00100100'], [0x0036, '00100101'], [0x0037, '01011000'],
+    [0x0038, '01011001'], [0x0039, '01011010'], [0x003A, '01011011'], [0x003B, '01001010'],
+    [0x003C, '01001011'], [0x003D, '00110010'], [0x003E, '00110011'], [0x003F, '00110100'],
+    [0x0040, '11011'], [0x0080, '10010'], [0x00C0, '010111'], [0x0100, '0110111'],
+    [0x0140, '00110110'], [0x0180, '00110111'], [0x01C0, '01100100'], [0x0200, '01100101'],
+    [0x0240, '01101000'], [0x0280, '01100111'], [0x02C0, '011001100'], [0x0300, '011001101'],
+    [0x0340, '011010010'], [0x0380, '011010011'], [0x03C0, '011010100'], [0x0400, '011010101'],
+    [0x0440, '011010110'], [0x0480, '011010111'], [0x04C0, '011011000'], [0x0500, '011011001'],
+    [0x0540, '011011010'], [0x0580, '011011011'], [0x05C0, '010011000'], [0x0600, '010011001'],
+    [0x0640, '010011010'], [0x0680, '011000'], [0x06C0, '010011011'], [0x0700, '00000001000'],
+    [0x0740, '00000001100'], [0x0780, '00000001101'], [0x07C0, '000000010010'],
+    [0x0800, '000000010011'], [0x0840, '000000010100'], [0x0880, '000000010101'],
+    [0x08C0, '000000010110'], [0x0900, '000000010111'], [0x0940, '000000011100'],
+    [0x0980, '000000011101'], [0x09C0, '000000011110'], [0x0A00, '000000011111']
+  ];
+  var CCITT_BLACK_CODES = [
+    [0x0000, '0000110111'], [0x0001, '010'], [0x0002, '11'], [0x0003, '10'],
+    [0x0004, '011'], [0x0005, '0011'], [0x0006, '0010'], [0x0007, '00011'],
+    [0x0008, '000101'], [0x0009, '000100'], [0x000A, '0000100'], [0x000B, '0000101'],
+    [0x000C, '0000111'], [0x000D, '00000100'], [0x000E, '00000111'], [0x000F, '000011000'],
+    [0x0010, '0000010111'], [0x0011, '0000011000'], [0x0012, '0000001000'],
+    [0x0013, '00001100111'], [0x0014, '00001101000'], [0x0015, '00001101100'],
+    [0x0016, '00000110111'], [0x0017, '00000101000'], [0x0018, '00000010111'],
+    [0x0019, '00000011000'], [0x001A, '000011001010'], [0x001B, '000011001011'],
+    [0x001C, '000011001100'], [0x001D, '000011001101'], [0x001E, '000001101000'],
+    [0x001F, '000001101001'], [0x0020, '000001101010'], [0x0021, '000001101011'],
+    [0x0022, '000011010010'], [0x0023, '000011010011'], [0x0024, '000011010100'],
+    [0x0025, '000011010101'], [0x0026, '000011010110'], [0x0027, '000011010111'],
+    [0x0028, '000001101100'], [0x0029, '000001101101'], [0x002A, '000011011010'],
+    [0x002B, '000011011011'], [0x002C, '000001010100'], [0x002D, '000001010101'],
+    [0x002E, '000001010110'], [0x002F, '000001010111'], [0x0030, '000001100100'],
+    [0x0031, '000001100101'], [0x0032, '000001010010'], [0x0033, '000001010011'],
+    [0x0034, '000000100100'], [0x0035, '000000110111'], [0x0036, '000000111000'],
+    [0x0037, '000000100111'], [0x0038, '000000101000'], [0x0039, '000001011000'],
+    [0x003A, '000001011001'], [0x003B, '000000101011'], [0x003C, '000000101100'],
+    [0x003D, '000001011010'], [0x003E, '000001100110'], [0x003F, '000001100111'],
+    [0x0040, '0000001111'], [0x0080, '000011001000'], [0x00C0, '000011001001'],
+    [0x0100, '000001011011'], [0x0140, '000000110011'], [0x0180, '000000110100'],
+    [0x01C0, '000000110101'], [0x0200, '0000001101100'], [0x0240, '0000001101101'],
+    [0x0280, '0000001001010'], [0x02C0, '0000001001011'], [0x0300, '0000001001100'],
+    [0x0340, '0000001001101'], [0x0380, '0000001110010'], [0x03C0, '0000001110011'],
+    [0x0400, '0000001110100'], [0x0440, '0000001110101'], [0x0480, '0000001110110'],
+    [0x04C0, '0000001110111'], [0x0500, '0000001010010'], [0x0540, '0000001010011'],
+    [0x0580, '0000001010100'], [0x05C0, '0000001010101'], [0x0600, '0000001011010'],
+    [0x0640, '0000001011011'], [0x0680, '0000001100100'], [0x06C0, '0000001100101'],
+    [0x0700, '00000001000'], [0x0740, '00000001100'], [0x0780, '00000001101'],
+    [0x07C0, '000000010010'], [0x0800, '000000010011'], [0x0840, '000000010100'],
+    [0x0880, '000000010101'], [0x08C0, '000000010110'], [0x0900, '000000010111'],
+    [0x0940, '000000011100'], [0x0980, '000000011101'], [0x09C0, '000000011110'],
+    [0x0A00, '000000011111']
+  ];
+
+  var CCITT_TREES = null;
+
+  function buildCcittTree(codes) {
+    var nodes = [null, { c0: 0, c1: 0, val: -1 }];
+    for (var i = 0; i < codes.length; i++) {
+      var node = 1;
+      var bits = codes[i][1];
+      for (var j = 0; j < bits.length; j++) {
+        var bit = bits.charCodeAt(j) === 49 ? 1 : 0;
+        var key = bit ? 'c1' : 'c0';
+        if (!nodes[node][key]) {
+          nodes.push({ c0: 0, c1: 0, val: -1 });
+          nodes[node][key] = nodes.length - 1;
+        }
+        node = nodes[node][key];
+      }
+      nodes[node].val = codes[i][0];
+    }
+    return nodes;
+  }
+
+  function ccittTrees() {
+    if (CCITT_TREES) return CCITT_TREES;
+    CCITT_TREES = {
+      mode: buildCcittTree(CCITT_MODE_CODES),
+      white: buildCcittTree(CCITT_WHITE_CODES),
+      black: buildCcittTree(CCITT_BLACK_CODES)
+    };
+    return CCITT_TREES;
+  }
+
+  function CcittBits(bytes) {
+    this.bytes = bytes;
+    this.pos = 0;
+    this.length = bytes.length * 8;
+  }
+  CcittBits.prototype.readBit = function () {
+    if (this.pos >= this.length) return -1;
+    var b = (this.bytes[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
+    this.pos++;
+    return b;
+  };
+  CcittBits.prototype.peekBit = function () {
+    if (this.pos >= this.length) return -1;
+    return (this.bytes[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
+  };
+  CcittBits.prototype.skip = function (n) { this.pos += n; };
+  CcittBits.prototype.alignByte = function () {
+    var rem = this.pos & 7;
+    if (rem) this.pos += 8 - rem;
+  };
+
+  function decodeCcittCode(bits, tree) {
+    var node = 1;
+    for (;;) {
+      var bit = bits.readBit();
+      if (bit < 0) throw new Error('Incomplete CCITT code');
+      node = bit ? tree[node].c1 : tree[node].c0;
+      if (!node) throw new Error('Invalid CCITT code');
+      if (tree[node].val >= 0) return tree[node].val;
+    }
+  }
+
+  /* Decode CCITT Group 3 (K >= 0) or Group 4 (K < 0) data into packed
+     1-bit pixels (MSB first, 1 = white unless blackIs1 is set). */
+  function decodeCcittFax(data, opts) {
+    opts = opts || {};
+    var width = opts.width | 0;
+    var height = opts.height | 0;
+    if (width <= 0 || height <= 0 || width > 100000 || height > 200000) return null;
+    if (width * height > 80000000) return null;
+    var k = typeof opts.k === 'number' ? opts.k : 0;
+    var blackIs1 = !!opts.blackIs1;
+    var align = !!opts.encodedByteAlign;
+    var trees = ccittTrees();
+    var bits = new CcittBits(data);
+    var pixels = new Uint8Array(width * height);
+    var prev = null;
+
+    function consumeEOL() {
+      var save = bits.pos;
+      var zeros = 0;
+      while (zeros < 24) {
+        var b = bits.peekBit();
+        if (b < 0) { bits.pos = save; return false; }
+        if (b === 0) { zeros++; bits.skip(1); continue; }
+        if (zeros >= 11) { bits.skip(1); return true; }
+        bits.pos = save;
+        return false;
+      }
+      bits.pos = save;
+      return false;
+    }
+
+    function fill(offset, from, to, white) {
+      var v = white ? 1 : 0;
+      for (var i = from; i < to; i++) pixels[offset + i] = v;
+    }
+
+    function decode1DRow(offset) {
+      var x = 0;
+      var white = true;
+      while (x < width) {
+        var tree = white ? trees.white : trees.black;
+        var run = 0;
+        for (;;) {
+          var n = decodeCcittCode(bits, tree);
+          run += n;
+          if (n < 64) break;
+          if (run > width + 2560) throw new Error('CCITT run too long');
+        }
+        if (x + run > width) throw new Error('CCITT run overflows row');
+        fill(offset, x, x + run, white);
+        x += run;
+        white = !white;
+      }
+    }
+
+    function decode2DRow(offset, prevRow) {
+      var x = 0;
+      var white = true;
+      var atStart = true;
+      function findB(whichB2) {
+        if (!prevRow) return width;
+        var i = x;
+        if (atStart) {
+          while (i < width && prevRow[i] === 1) i++;
+          if (whichB2) while (i < width && prevRow[i] === 0) i++;
+          return i;
+        }
+        var opposite = white ? 0 : 1;
+        while (i < width && prevRow[i] === opposite) i++;
+        var pen = white ? 1 : 0;
+        while (i < width && prevRow[i] === pen) i++;
+        if (whichB2) {
+          while (i < width && prevRow[i] === opposite) i++;
+        }
+        return i;
+      }
+      function decodeRun2D() {
+        var tree = white ? trees.white : trees.black;
+        var run = 0;
+        for (;;) {
+          var n = decodeCcittCode(bits, tree);
+          run += n;
+          if (n < 64) break;
+        }
+        if (x + run > width) throw new Error('CCITT run overflows row');
+        fill(offset, x, x + run, white);
+        x += run;
+        white = !white;
+      }
+      while (x < width) {
+        var mode = decodeCcittCode(bits, trees.mode);
+        if (mode === 0) {
+          var b2 = findB(true);
+          if (b2 < x || b2 > width) throw new Error('Invalid CCITT pass');
+          fill(offset, x, b2, white);
+          x = b2;
+        } else if (mode === 1) {
+          decodeRun2D();
+          decodeRun2D();
+        } else if (mode >= 2 && mode <= 8) {
+          var deltas = [0, 0, 0, 1, 2, 3, -1, -2, -3];
+          var a1 = findB(false) + deltas[mode];
+          if (a1 < x || a1 > width) throw new Error('Invalid CCITT vertical mode');
+          fill(offset, x, a1, white);
+          x = a1;
+          white = !white;
+        } else {
+          throw new Error('Unsupported CCITT mode');
+        }
+        atStart = false;
+      }
+    }
+
+    for (var y = 0; y < height; y++) {
+      var offset = y * width;
+      if (align) bits.alignByte();
+      if (k < 0) {
+        decode2DRow(offset, prev);
+      } else if (k > 0) {
+        var eol = consumeEOL();
+        var tag = eol ? bits.readBit() : 1;
+        if (tag === 0) decode2DRow(offset, prev);
+        else decode1DRow(offset);
+      } else {
+        consumeEOL();
+        decode1DRow(offset);
+        consumeEOL();
+        /* Some single-stripe Group 3 streams end with an RTC of six EOLs;
+           they are ignored because the row count is already satisfied. */
+      }
+      prev = pixels.subarray(offset, offset + width);
+    }
+
+    var rowBytes = (width + 7) >> 3;
+    var out = new Uint8Array(rowBytes * height);
+    for (var yy = 0; yy < height; yy++) {
+      var src = yy * width;
+      var dst = yy * rowBytes;
+      for (var xx = 0; xx < width; xx++) {
+        var bit = pixels[src + xx];
+        if (blackIs1) bit = 1 - bit;
+        if (bit) out[dst + (xx >> 3)] |= 0x80 >> (xx & 7);
+      }
+    }
+    return out;
+  }
+
+  function decodeParmsAt(doc, obj, filterIndex) {
+    var raw = obj.v.DecodeParms || obj.v.DP;
+    if (!raw) return null;
+    var node = doc.resolve(raw);
+    if (!node) return null;
+    if (node.t === 'arr') node = doc.resolve(node.v[filterIndex]);
+    return node && node.t === 'dict' ? node : null;
+  }
+
   /* Find image XObjects referenced by a page (directly or inside form
      XObjects). Returns the decodable images sorted largest first. */
   async function extractPageImages(doc, page) {
@@ -668,7 +961,51 @@
           found.push({ bytes: raw, width: width, height: height, area: width * height, mime: 'image/jpeg', name: 'image.jpg' });
           continue;
         }
-        if (filters.indexOf('JPXDecode') >= 0 || filters.indexOf('CCITTFaxDecode') >= 0 || filters.indexOf('JBIG2Decode') >= 0) continue;
+        var faxIdx = -1;
+        for (var fi = 0; fi < filters.length; fi++) {
+          if (filters[fi] === 'CCITTFaxDecode' || filters[fi] === 'CCF') { faxIdx = fi; break; }
+        }
+        if (faxIdx >= 0) {
+          try {
+            var faxData = await decodeStream(doc, obj);
+            var faxParms = decodeParmsAt(doc, obj, faxIdx);
+            var faxK = 0, faxCols = width, faxRows = height, faxBlack = false, faxAlign = false;
+            if (faxParms) {
+              var kNode = doc.resolve(faxParms.v.K);
+              if (kNode && kNode.t === 'num') faxK = kNode.v;
+              var cNode = doc.resolve(faxParms.v.Columns);
+              if (cNode && cNode.t === 'num' && cNode.v > 0) faxCols = cNode.v;
+              var rNode = doc.resolve(faxParms.v.Rows);
+              if (rNode && rNode.t === 'num' && rNode.v > 0) faxRows = rNode.v;
+              var bNode = doc.resolve(faxParms.v.BlackIs1);
+              if (bNode && ((bNode.t === 'bool' && bNode.v) || (bNode.t === 'num' && bNode.v !== 0))) faxBlack = true;
+              var aNode = doc.resolve(faxParms.v.EncodedByteAlign);
+              if (aNode && ((aNode.t === 'bool' && aNode.v) || (aNode.t === 'num' && aNode.v !== 0))) faxAlign = true;
+            }
+            var faxBytes = decodeCcittFax(faxData, {
+              width: faxCols,
+              height: faxRows,
+              k: faxK,
+              blackIs1: faxBlack,
+              encodedByteAlign: faxAlign
+            });
+            if (faxBytes) {
+              var faxPng = rawImageToPng({
+                width: faxCols,
+                height: faxRows,
+                bpc: 1,
+                colorSpace: { comps: 1, kind: 'gray' },
+                decode: faxBlack ? [1, 0] : [0, 1]
+              }, faxBytes);
+              if (faxPng) {
+                faxPng.area = faxCols * faxRows;
+                found.push(faxPng);
+              }
+            }
+          } catch (e) { /* skip undecodable fax image */ }
+          continue;
+        }
+        if (filters.indexOf('JPXDecode') >= 0 || filters.indexOf('JBIG2Decode') >= 0) continue;
         try {
           var data = await decodeStream(doc, obj);
           var cs = await colorSpaceInfo(doc, obj.v.ColorSpace);
@@ -1058,11 +1395,17 @@
 
     function flush() {
       if (buf.trim()) {
+        var lineEnd = curX;
+        if (cells.length) {
+          lineEnd = cells[0].end;
+          for (var ci2 = 1; ci2 < cells.length; ci2++) lineEnd = Math.max(lineEnd, cells[ci2].end);
+        }
         lines.push({
           text: buf.replace(/\s+$/, ''),
           size: bufSize || effectiveSize(),
           y: curY,
           x: cells.length ? cells[0].x : lineX,
+          end: lineEnd,
           cells: cells.map(function (c) { return { x: c.x, end: c.end, text: c.text }; })
         });
       }
@@ -1368,9 +1711,9 @@
   /* Group lines that share a baseline into rows and keep each line's
      horizontally separated chunks. This is the geometry that makes table
      reconstruction possible. */
-  function buildRows(lines, leading) {
+  function buildRows(lines, leading, preserveOrder) {
     var tol = Math.max(1.5, leading * 0.45);
-    var sorted = lines.slice().sort(function (a, b) {
+    var sorted = preserveOrder ? lines.slice() : lines.slice().sort(function (a, b) {
       if (Math.abs(a.y - b.y) > 0.6) return b.y - a.y;
       return (a.x || 0) - (b.x || 0);
     });
@@ -1741,6 +2084,118 @@
     return regions;
   }
 
+  /* Multi-column pages: text streams often store one line from the left
+     column, then one from the right column, at matching baselines. Grouping
+     rows by baseline then interleaves the two articles. Detect a vertical
+     gutter that no body line crosses and read each column top-to-bottom.
+     Full-width lines (titles, pull quotes, footers) stay as anchors. */
+  function columnLineEnd(line) {
+    if (typeof line.end === 'number' && line.end > line.x) return line.end;
+    var len = String(line.text || '').length;
+    return (line.x || 0) + Math.max(len * (line.size || 12) * 0.42, (line.size || 12) * 1.5);
+  }
+
+  function findColumnGutter(items) {
+    if (items.length < 8) return null;
+    var intervals = items.map(function (l) {
+      var x = l.x || 0;
+      var end = columnLineEnd(l);
+      return { line: l, x: x, end: Math.max(end, x + 1), y: l.y || 0 };
+    });
+    var minX = Infinity, maxX = -Infinity;
+    intervals.forEach(function (it) { minX = Math.min(minX, it.x); maxX = Math.max(maxX, it.end); });
+    if (!isFinite(minX) || maxX - minX < 40) return null;
+
+    function scoreAt(c) {
+      var left = [], right = [], crossing = 0;
+      intervals.forEach(function (it) {
+        if (it.end <= c + 0.5) left.push(it);
+        else if (it.x >= c - 0.5) right.push(it);
+        else crossing++;
+      });
+      if (left.length < 3 || right.length < 3) return null;
+      if (crossing > Math.max(2, Math.floor(items.length * 0.18))) return null;
+      var yl1 = Infinity, yl2 = -Infinity, yr1 = Infinity, yr2 = -Infinity;
+      left.forEach(function (it) { yl1 = Math.min(yl1, it.y); yl2 = Math.max(yl2, it.y); });
+      right.forEach(function (it) { yr1 = Math.min(yr1, it.y); yr2 = Math.max(yr2, it.y); });
+      var overlap = Math.min(yl2, yr2) - Math.max(yl1, yr1);
+      var spanL = Math.max(1, yl2 - yl1), spanR = Math.max(1, yr2 - yr1);
+      if (overlap <= 0) return null;
+      if (overlap < Math.min(spanL, spanR) * 0.35) return null;
+
+      /* Columns contain wrapped prose, not just a handful of table cells. */
+      var longL = 0, longR = 0;
+      left.forEach(function (it) { if (String(it.line.text || '').trim().length >= 16) longL++; });
+      right.forEach(function (it) { if (String(it.line.text || '').trim().length >= 16) longR++; });
+      var proseL = longL / left.length, proseR = longR / right.length;
+      if (proseL < 0.45 && proseR < 0.45) return null;
+      return Math.min(left.length, right.length) + Math.min(proseL, proseR) * 4 - crossing * 2;
+    }
+
+    /* Try candidate gutters between sorted x endpoints plus a coarse sweep. */
+    var candidates = [];
+    intervals.forEach(function (it) { candidates.push(it.x, it.end); });
+    candidates.sort(function (a, b) { return a - b; });
+    var cPoints = [];
+    for (var i = 1; i < candidates.length; i++) {
+      if (candidates[i] - candidates[i - 1] > 4) cPoints.push((candidates[i] + candidates[i - 1]) / 2);
+    }
+    var steps = 48;
+    for (var s = 1; s < steps; s++) cPoints.push(minX + (maxX - minX) * s / steps);
+    var best = null;
+    cPoints.forEach(function (c) {
+      var score = scoreAt(c);
+      if (score != null && (best == null || score > best.score)) best = { c: c, score: score };
+    });
+    return best ? best.c : null;
+  }
+
+  function orderColumnLines(lines, depth) {
+    depth = depth || 0;
+    if (!lines || lines.length < 6 || depth > 3) return null;
+    var gutter = findColumnGutter(lines);
+    if (gutter == null) return null;
+
+    function sortByY(a, b) {
+      if (Math.abs((a.y || 0) - (b.y || 0)) > 0.6) return (b.y || 0) - (a.y || 0);
+      return (a.x || 0) - (b.x || 0);
+    }
+    var sorted = lines.slice().sort(sortByY);
+    var out = [];
+    var bucket = [];
+    function emitBucket() {
+      if (!bucket.length) return;
+      var left = [], right = [];
+      bucket.forEach(function (l) {
+        var center = ((l.x || 0) + columnLineEnd(l)) / 2;
+        if (center < gutter) left.push(l);
+        else right.push(l);
+      });
+      if (left.length >= 3 && right.length >= 3) {
+        var leftOrdered = orderColumnLines(left, depth + 1) || left.slice().sort(sortByY);
+        var rightOrdered = orderColumnLines(right, depth + 1) || right.slice().sort(sortByY);
+        Array.prototype.push.apply(out, leftOrdered);
+        Array.prototype.push.apply(out, rightOrdered);
+      } else {
+        Array.prototype.push.apply(out, bucket.slice().sort(sortByY));
+      }
+      bucket = [];
+    }
+    sorted.forEach(function (l) {
+      var x = l.x || 0;
+      var end = columnLineEnd(l);
+      var crosses = x < gutter - 0.5 && end > gutter + 0.5;
+      if (crosses) {
+        emitBucket();
+        out.push(l);
+      } else {
+        bucket.push(l);
+      }
+    });
+    emitBucket();
+    return out;
+  }
+
   function linesToMarkdown(lines) {
     if (!lines.length) return '';
     var freq = {};
@@ -1757,6 +2212,15 @@
     });
     sizes.sort(function (a, b) { return a - b; });
     var median = sizes[Math.floor(sizes.length / 2)] || bodySize;
+
+    /* Reorder multi-column pages before paragraph/table detection. */
+    var orderedLines = orderColumnLines(lines, 0);
+    var columnsReordered = false;
+    if (orderedLines && orderedLines.length === lines.length) {
+      orderedLines.rules = lines.rules;
+      lines = orderedLines;
+      columnsReordered = true;
+    }
 
     var blocks = [];
     var para = '';
@@ -1786,7 +2250,7 @@
       lastListIndex = -1;
     }
 
-    var rows = buildRows(lines, leading);
+    var rows = buildRows(lines, leading, columnsReordered);
     var tableRegions = findRuledTables(rows, lines.rules, leading);
 
     /* Rows consumed by a real ruled table must not be guessed at again. */
@@ -1918,6 +2382,7 @@
 
   async function convert(bytes, opts) {
     opts = opts || {};
+    var ocrLang = opts.ocrLang || (D2A.ocr && D2A.ocr.language) || 'eng';
     var doc = new PdfDoc(bytes);
     doc.scan();
     await doc.expandObjectStreams();
@@ -1931,10 +2396,14 @@
     var textPages = 0;
     var ocrPages = 0;
     var ocrSkipped = 0;
+    var imageOcrCount = 0;
     var ocrError = '';
     var allText = '';
     var maxPages = opts.maxPages || 400;
-    var maxOcrPages = opts.maxOcrPages || 25;
+    /* By default every scanned page is OCR'd. Callers can still pass a
+       positive maxOcrPages to cap long jobs. */
+    var maxOcrPages = typeof opts.maxOcrPages === 'number' ? opts.maxOcrPages : 0;
+    var cappedOcr = maxOcrPages > 0;
     var multiPage = pages.length > 1;
     var ocr = D2A.ocr;
     var canOcr = opts.ocr !== false && ocr && typeof ocr.recognize === 'function' && typeof document !== 'undefined';
@@ -1951,16 +2420,39 @@
       /* A page with real selectable text is done. A page with no text (or
          only a stray page number/header) is treated as scanned. */
       if (pageText.length >= 12) {
+        var textPageMd = md;
+        if (opts.ocrImages && canOcr && !ocrError) {
+          try {
+            var pageImgs = await extractPageImages(doc, pages[i]);
+            var parts = [];
+            var topImgs = pageImgs.slice(0, 2);
+            for (var pi = 0; pi < topImgs.length; pi++) {
+              var pimg = topImgs[pi];
+              if (typeof opts.onProgress === 'function') {
+                opts.onProgress({ status: 'OCR image ' + (pi + 1) + '/' + topImgs.length + ' on page ' + (i + 1), progress: 0 });
+              }
+              var pres = await ocr.recognize(pimg.bytes, pimg.name, { lang: ocrLang });
+              var ptxt = resultText(pres);
+              if (ptxt && ptxt.trim()) {
+                parts.push(ptxt.trim());
+                imageOcrCount++;
+              }
+            }
+            if (parts.length) {
+              textPageMd = md + '\n\n#### Embedded image OCR\n\n' + parts.join('\n\n');
+            }
+          } catch (e) { /* OCR of decorative images on a text page is best-effort */ }
+        }
         textPages++;
-        allText += md + '\n\n';
-        sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + md : md);
+        allText += textPageMd + '\n\n';
+        sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + textPageMd : textPageMd);
         continue;
       }
 
       /* Scanned page: OCR its embedded images. */
       var usedOcr = false;
       var ocrMarkdown = '';
-      if (canOcr && !ocrError && ocrPages < maxOcrPages) {
+      if (canOcr && !ocrError && (!cappedOcr || ocrPages < maxOcrPages)) {
         try {
           var images = await extractPageImages(doc, pages[i]);
           if (images.length) {
@@ -1974,6 +2466,7 @@
                 opts.onProgress({ status: 'OCR page ' + (i + 1) + '/' + pages.length, progress: 0 });
               }
               var ores = await ocr.recognize(img.bytes, img.name, {
+                lang: ocrLang,
                 onProgress: (function (pageNo) {
                   return function (p) {
                     if (typeof opts.onProgress === 'function' && p) {
@@ -1997,7 +2490,7 @@
           allText += cleanOcr + '\n\n';
           sections.push(multiPage ? '### Page ' + (i + 1) + '\n\n' + cleanOcr : cleanOcr);
         }
-      } else if (canOcr && !ocrError && ocrPages >= maxOcrPages) {
+      } else if (canOcr && !ocrError && cappedOcr && ocrPages >= maxOcrPages) {
         ocrSkipped++;
       }
 
@@ -2012,8 +2505,13 @@
       warnings.push('No pages could be located in this PDF. It may be damaged or use an unusual structure.');
     }
     if (ocrPages) {
-      warnings.push('Scanned page(s) were read with OCR (English). Recognition is approximate — verify numbers, names and symbols.');
+      var langLabel = ocr && typeof ocr.languageName === 'function' ? ocr.languageName(ocrLang) : ocrLang;
+      warnings.push('Scanned page(s) were read with OCR (' + langLabel + '). Recognition is approximate — verify numbers, names and symbols.');
       if (ocrSkipped) warnings.push('OCR was limited to the first ' + maxOcrPages + ' scanned pages (' + ocrSkipped + ' more page(s) had no text layer).');
+    }
+    if (imageOcrCount) {
+      var imgLangLabel = ocr && typeof ocr.languageName === 'function' ? ocr.languageName(ocrLang) : ocrLang;
+      warnings.push(imageOcrCount + ' embedded image(s) on text pages were read with OCR (' + imgLangLabel + '). Recognition is approximate — verify numbers, names and symbols.');
     }
     if (pages.length && !textPages && !ocrPages) {
       if (ocrError) {
@@ -2043,6 +2541,8 @@
         pagesWithText: textPages,
         pagesOcr: ocrPages,
         ocr: ocrPages > 0,
+        imagesOcr: imageOcrCount || undefined,
+        ocrLanguage: (ocrPages > 0 || imageOcrCount > 0) ? ocrLang : undefined,
         encrypted: encrypted
       },
       warnings: warnings
@@ -2065,6 +2565,7 @@
     findTableRegions: findTableRegions,
     findRuledTables: findRuledTables,
     extractPageImages: extractPageImages,
+    decodeCcittFax: decodeCcittFax,
     encodePng: encodePng
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

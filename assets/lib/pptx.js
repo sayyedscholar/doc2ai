@@ -219,7 +219,22 @@
       sections.push(section);
     }
 
-    if (meta.images) warnings.push(meta.images + ' slide image(s) were not transcribed; their position is marked with [image].');
+    var imageOcr = [];
+    if (opts.ocrImages && D2A.ocr && typeof D2A.ocr.describeZipImages === 'function') {
+      imageOcr = await D2A.ocr.describeZipImages(zip, /^ppt\/media\//i, opts);
+      if (imageOcr.length) {
+        sections.push(D2A.ocr.formatImageOcr(imageOcr));
+        meta.imagesOcr = imageOcr.filter(function (r) { return r.text; }).length;
+        meta.ocrLanguage = typeof D2A.ocr.normalizeLang === 'function' ? D2A.ocr.normalizeLang(opts.ocrLang || opts.lang || 'eng') : (opts.ocrLang || opts.lang || 'eng');
+      }
+    }
+    if (meta.images) {
+      if (imageOcr.length) {
+        warnings.push(imageOcr.length + ' slide image(s) were read with OCR; recognition is approximate — verify numbers, names and symbols.');
+      } else {
+        warnings.push(meta.images + ' slide image(s) were not transcribed; their position is marked with [image].');
+      }
+    }
 
     var coreXml = await entryText(zip, 'docProps/core.xml');
     var title = '';

@@ -489,7 +489,21 @@
     }
 
     var styles = buildStyles(await entryText(zip, 'xl/styles.xml'));
-    var limits = { maxRows: opts.maxRows || 3000, maxCols: opts.maxCols || 80 };
+    function sheetLimit(v) {
+      if (v === undefined || v === null || v === '') return 0;
+      var n = Number(v);
+      if (!isFinite(n) || n <= 0) return 0;
+      return Math.floor(n);
+    }
+    var rowCap = sheetLimit(opts.maxRows);
+    var colCap = sheetLimit(opts.maxCols);
+    /* 0 means no cap. Callers can still pass explicit positive limits. */
+    var limits = {
+      maxRows: rowCap > 0 ? rowCap : Infinity,
+      maxCols: colCap > 0 ? colCap : Infinity,
+      rowCap: rowCap,
+      colCap: colCap
+    };
 
     var sections = [];
     var meta = { sheets: [], rows: 0, truncated: false };
@@ -523,7 +537,9 @@
       } else {
         block += '\n\n' + U.mdTable(rows);
         if (data.truncated) {
-          block += '\n\n> _Truncated: only the first ' + limits.maxRows + ' rows / ' + limits.maxCols + ' columns were included._';
+          block += '\n\n> _Truncated: only the first ' +
+            (limits.rowCap > 0 ? limits.rowCap + ' rows' : 'all rows') + ' / ' +
+            (limits.colCap > 0 ? limits.colCap + ' columns' : 'all columns') + ' were included._';
         }
       }
       sections.push(block);

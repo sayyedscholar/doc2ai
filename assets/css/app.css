@@ -397,6 +397,19 @@ body {
 
 .switch input { accent-color: var(--accent); width: 14px; height: 14px; cursor: pointer; }
 
+.switch select,
+.switch input[type="number"] {
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.switch input[type="number"] { width: 66px; }
+
 /* ---------- progress ---------- */
 
 .progress {

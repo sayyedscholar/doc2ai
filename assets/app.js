@@ -37,8 +37,12 @@
     downloadOneBtn: $('downloadOneBtn'),
     optFrontMatter: $('optFrontMatter'),
     optCompact: $('optCompact'),
+    optImageOcr: $('optImageOcr'),
     optBundle: $('optBundle'),
     optManifest: $('optManifest'),
+    ocrLang: $('ocrLang'),
+    sheetMaxRows: $('sheetMaxRows'),
+    sheetMaxCols: $('sheetMaxCols'),
     themeBtn: $('themeBtn'),
     themeIcon: $('themeIcon'),
     toast: $('toast'),
@@ -452,6 +456,10 @@
           },
           {
             compact: !!(els.optCompact && els.optCompact.checked),
+            ocrImages: !!(els.optImageOcr && els.optImageOcr.checked),
+            ocrLang: els.ocrLang ? els.ocrLang.value : 'eng',
+            maxRows: els.sheetMaxRows && els.sheetMaxRows.value !== '' ? Number(els.sheetMaxRows.value) : 0,
+            maxCols: els.sheetMaxCols && els.sheetMaxCols.value !== '' ? Number(els.sheetMaxCols.value) : 0,
             onProgress: function (progress) {
               item.progressText = progress.status + (progress.progress > 0 && progress.progress < 1 ? ' ' + Math.round(progress.progress * 100) + '%' : '');
               var now = Date.now();
@@ -860,6 +868,18 @@
   var storedTheme = 'dark';
   try { storedTheme = localStorage.getItem('doc2ai-theme') || 'dark'; } catch (e) { /* ignore */ }
   applyTheme(storedTheme);
+
+  if (els.ocrLang) {
+    try {
+      var storedLang = localStorage.getItem('doc2ai-ocr-lang');
+      if (storedLang && Array.prototype.some.call(els.ocrLang.options, function (o) { return o.value === storedLang; })) {
+        els.ocrLang.value = storedLang;
+      }
+    } catch (e) { /* ignore */ }
+    els.ocrLang.addEventListener('change', function () {
+      try { localStorage.setItem('doc2ai-ocr-lang', els.ocrLang.value); } catch (e) { /* ignore */ }
+    });
+  }
 
   var supported = D2A.convert.supportedList();
   els.supportedCount.textContent = String(supported.length);

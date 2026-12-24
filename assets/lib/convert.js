@@ -383,7 +383,7 @@
       var result = await ocr.recognize(bytes, name, opts);
       meta.ocr = true;
       meta.ocrEngine = 'tesseract.js ' + (ocr.version || '');
-      meta.ocrLanguage = ocr.language || 'eng';
+      meta.ocrLanguage = result.language || opts.ocrLang || ocr.language || 'eng';
       if (result.confidence) meta.ocrConfidence = Math.round(result.confidence);
       if (result.table) meta.table = true;
 

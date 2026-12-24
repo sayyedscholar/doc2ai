@@ -310,8 +310,24 @@
       meta.media = media.map(function (e) { return U.baseName(e.name) + ' (' + U.humanBytes(e.size) + ')'; });
     }
 
+    var imageOcr = [];
+    if (opts.ocrImages && D2A.ocr && typeof D2A.ocr.describeZipImages === 'function') {
+      imageOcr = await D2A.ocr.describeZipImages(zip, /^word\/media\//i, opts);
+      if (imageOcr.length) {
+        blocks.push(D2A.ocr.formatImageOcr(imageOcr));
+        meta.imagesOcr = imageOcr.filter(function (r) { return r.text; }).length;
+        meta.ocrLanguage = typeof D2A.ocr.normalizeLang === 'function' ? D2A.ocr.normalizeLang(opts.ocrLang || opts.lang || 'eng') : (opts.ocrLang || opts.lang || 'eng');
+      }
+    }
+
     var warnings = [];
-    if (stats.images) warnings.push(stats.images + ' embedded image(s) are not transcribed; only their position is marked with [image].');
+    if (stats.images) {
+      if (imageOcr.length) {
+        warnings.push(imageOcr.length + ' embedded image(s) were read with OCR; recognition is approximate — verify numbers, names and symbols.');
+      } else {
+        warnings.push(stats.images + ' embedded image(s) are not transcribed; only their position is marked with [image].');
+      }
+    }
 
     return {
       kind: 'docx',
